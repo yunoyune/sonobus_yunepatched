@@ -1214,10 +1214,21 @@ void SonobusAudioProcessor::addRecentServerConnectionInfo(const AooServerConnect
     }
     // resort
     mRecentConnectionInfos.sort();
-    
-    // limit to 10
-    if (mRecentConnectionInfos.size() > 10) {
-        mRecentConnectionInfos.removeRange(10, mRecentConnectionInfos.size() - 10);
+
+    // limit to 10 entries per kind (direct and group are capped independently);
+    // since sorted newest-first, anything past the 10th of its kind is oldest
+    Array<int> indicestoremove;
+    int numdirect = 0, numgroup = 0;
+    for (int i = 0; i < mRecentConnectionInfos.size(); ++i) {
+        if (mRecentConnectionInfos.getReference(i).isDirectConnection) {
+            if (++numdirect > 10) indicestoremove.add(i);
+        }
+        else {
+            if (++numgroup > 10) indicestoremove.add(i);
+        }
+    }
+    for (int i = indicestoremove.size(); --i >= 0; ) {
+        mRecentConnectionInfos.remove(indicestoremove.getUnchecked(i));
     }
 }
 
