@@ -8573,6 +8573,11 @@ void SonobusAudioProcessor::getStateInformationWithOptions(MemoryBlock& destData
     extraTree.setProperty(autoresizeDropRateThreshKey, var((float)mAutoresizeDropRateThresh), nullptr);
     extraTree.setProperty(reconnectServerLossKey, mReconnectAfterServerLoss.get(), nullptr);
 
+    // persist current connection info (group or direct) so presets can restore the session
+    ValueTree connectionInfoTree = mCurrentConnectionInfo.getValueTree();
+    connectionInfoTree.setProperty("chgID", "connectionInfo", nullptr);
+    extraTree.appendChild(connectionInfoTree, nullptr);
+
     extraTree.appendChild(mVideoLinkInfo.getValueTree(), nullptr);
     
     ValueTree inputChannelGroupsTree = tempstate.getOrCreateChildWithName(inputChannelGroupsStateKey, nullptr);
@@ -8634,7 +8639,7 @@ void SonobusAudioProcessor::getStateInformation (MemoryBlock& destData)
 
 }
 
-void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, int sizeInBytes, bool includecache, bool includeInputGroups, bool xmlformat)
+void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, int sizeInBytes, bool includecache, bool includeInputGroups, bool xmlformat, bool reconnectFromState)
 {
     // You should use this method to restore your parameters from this memory block,
     // whose contents will have been created by the getStateInformation() call.
@@ -8649,8 +8654,10 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
 
     if (tree.isValid()) {
         mState.state = tree;
-        
+
         DBG("SETSTATE: " << mState.state.toXmlString());
+
+        bool loadedConnectionInfo = false;
 
         if (includecache) {
             ValueTree recentsTree = mState.state.getChildWithName(recentsCollectionKey);
@@ -8743,7 +8750,20 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
 
             setReconnectAfterServerLoss(extraTree.getProperty(reconnectServerLossKey, mReconnectAfterServerLoss.get()));
 
-            
+
+            // restore current connection info from state (present in presets saved with it)
+            for (auto extraChild : extraTree) {
+                if (!extraChild.isValid()) continue;
+                if (extraChild.getType().toString() == recentsItemKey
+                    && extraChild.getProperty("chgID", "").toString() == "connectionInfo") {
+                    AooServerConnectionInfo info;
+                    info.setFromValueTree(extraChild);
+                    mCurrentConnectionInfo = info;
+                    loadedConnectionInfo = true;
+                    break;
+                }
+            }
+
             ValueTree videoinfo = extraTree.getChildWithName(videoLinkInfoKey);
             if (videoinfo.isValid()) {
                 mVideoLinkInfo.setFromValueTree(videoinfo);

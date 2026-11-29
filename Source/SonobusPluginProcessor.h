@@ -233,7 +233,8 @@ public:
 
 
     void getStateInformationWithOptions(MemoryBlock& destData, bool includecache=true, bool includeInputGroups = true, bool xmlformat=false);
-    void setStateInformationWithOptions (const void* data, int sizeInBytes, bool includecache=true, bool includeInputGroups = true, bool xmlformat=false);
+    // reconnectFromState: restore the session connection (group or direct) carried in the state, used for preset/setup file loads
+    void setStateInformationWithOptions (const void* data, int sizeInBytes, bool includecache=true, bool includeInputGroups = true, bool xmlformat=false, bool reconnectFromState=false);
 
     bool saveCurrentAsDefaultPluginSettings();
     void resetDefaultPluginSettings();
