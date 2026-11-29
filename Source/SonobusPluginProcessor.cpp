@@ -8816,8 +8816,11 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
 
         ValueTree extraTree = mState.state.getChildWithName(extraStateCollectionKey);
         if (extraTree.isValid()) {
-            int port = extraTree.getProperty(useSpecificUdpPortKey, mUseSpecificUdpPort);
-            setUseSpecificUdpPort(port);
+            // only touch the udp port if the state actually carries the setting,
+            // so absent keys don't cause a needless teardown/rebind
+            if (extraTree.hasProperty(useSpecificUdpPortKey)) {
+                setUseSpecificUdpPort((int) extraTree.getProperty(useSpecificUdpPortKey));
+            }
 
             bool chqual = extraTree.getProperty(changeQualForAllKey, mChangingDefaultAudioCodecChangesAll);
             setChangingDefaultAudioCodecSetsExisting(chqual);
