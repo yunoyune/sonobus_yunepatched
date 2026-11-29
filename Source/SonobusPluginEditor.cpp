@@ -2658,7 +2658,8 @@ bool SonobusAudioProcessorEditor::loadSettingsFromFile(const File & file)
         String filtxml = propfile.getValue ("filterStateXML");
         data.replaceWith(filtxml.toUTF8(), filtxml.getNumBytesAsUTF8());
         if (data.getSize() > 0) {
-            processor.setStateInformationWithOptions (data.getData(), (int) data.getSize(), false, true, true);
+            // reconnect from state: preset loads restore the session connection carried in the file
+            processor.setStateInformationWithOptions (data.getData(), (int) data.getSize(), false, true, true, true);
         }
         else {
             DBG("Empty XML filterstate");
@@ -2667,7 +2668,7 @@ bool SonobusAudioProcessorEditor::loadSettingsFromFile(const File & file)
     }
     else {
         if (data.fromBase64Encoding (propfile.getValue ("filterState")) && data.getSize() > 0) {
-            processor.setStateInformationWithOptions (data.getData(), (int) data.getSize(), false, true);
+            processor.setStateInformationWithOptions (data.getData(), (int) data.getSize(), false, true, false, true);
         } else {
             retval = false;
         }

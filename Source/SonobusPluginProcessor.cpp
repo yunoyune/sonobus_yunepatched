@@ -8833,12 +8833,21 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
         
         if (mFreshInit) {
             // only do initial auto reconnect on the first state restore
-            
+
             if (getAutoReconnectToLast() && !isConnectedToServer()) {
                 reconnectToMostRecent();
             }
 
             mFreshInit = false;
+        }
+        else if (reconnectFromState && loadedConnectionInfo) {
+            // preset load: restore the session connection carried by the preset (group or direct)
+            const auto & info = mCurrentConnectionInfo;
+            bool hasGroupConnection = info.serverHost.isNotEmpty() && info.groupName.isNotEmpty() && info.userName.isNotEmpty();
+            bool hasDirectConnection = info.directPeerHost.isNotEmpty() && info.directPeerPort > 0;
+            if ((hasGroupConnection || hasDirectConnection) && !isConnectedToServer()) {
+                reconnectWithConnectionInfo(info);
+            }
         }
     }
 }
