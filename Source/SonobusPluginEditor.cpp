@@ -2795,6 +2795,211 @@ bool SonobusAudioProcessorEditor::saveSettingsToFile(const File & file)
 }
 
 
+#pragma mark - Presets menu
+
+File SonobusAudioProcessorEditor::getPresetDir() const
+{
+    // <support dir>/Presets (on Windows: %APPDATA%\SonoBus\Presets)
+    return processor.getSupportDir().getChildFile("Presets");
+}
+
+Array<File> SonobusAudioProcessorEditor::getPresetFiles() const
+{
+    Array<File> retval;
+    auto dir = getPresetDir();
+    if (!dir.exists() || !dir.isDirectory()) {
+        return retval;
+    }
+    // sorted by name so the menu list is stable across openings
+    for (auto entry : RangedDirectoryIterator(dir, false, "*.sonobus", false)) {
+        if (!entry.isDirectory()) {
+            retval.add(entry.getFile());
+        }
+    }
+    retval.sort();
+    return retval;
+}
+
+String SonobusAudioProcessorEditor::sanitizePresetName(const String & name) const
+{
+    // File::createLegalFileName strips characters that are illegal in
+    // filenames on the running OS (including the Windows set / \ : * ? " < > |)
+    String legal = File::createLegalFileName(name).trim();
+    if (legal.isEmpty()) {
+        legal = "Preset";
+    }
+    return legal;
+}
+
+void SonobusAudioProcessorEditor::applyPreset(const File & file)
+{
+    // on failure loadSettingsFromFile shows its own error alert; keep the
+    // previous preset marked as current in that case
+    if (loadSettingsFromFile(file)) {
+        mCurrentPresetName = file.getFileNameWithoutExtension();
+    }
+    if (menuBarModel) {
+        menuBarModel->menuItemsChanged();
+    }
+}
+
+// shared overwrite-confirm logic: either saves the current settings
+// (srcFile == targetFile sentinel not used) or copies srcFile over targetFile
+void SonobusAudioProcessorEditor::confirmOverwritePresetAndSaveFrom(const File & srcFile, const File & targetFile)
+{
+    SafePointer<SonobusAudioProcessorEditor> safeThis (this);
+
+    auto doCopy = [safeThis, srcFile, targetFile]() {
+        if (safeThis == nullptr) return;
+        if (targetFile.existsAsFile()) {
+            if (!targetFile.deleteFile()) {
+                AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon,
+                                                  TRANS("Error while saving"),
+                                                  TRANS("Couldn't write to the specified file!"));
+                return;
+            }
+        }
+        if (srcFile.copyFileTo(targetFile)) {
+            safeThis->mCurrentPresetName = targetFile.getFileNameWithoutExtension();
+        }
+        else {
+            AlertWindow::showMessageBoxAsync (AlertWindow::WarningIcon,
+                                              TRANS("Error while saving"),
+                                              TRANS("Couldn't write to the specified file!"));
+        }
+        if (safeThis->menuBarModel) {
+            safeThis->menuBarModel->menuItemsChanged();
+        }
+    };
+
+    if (targetFile.existsAsFile()) {
+        AlertWindow::showOkCancelBox(AlertWindow::WarningIcon,
+                                     TRANS("Preset already exists"),
+                                     TRANS("A preset with that name already exists. Overwrite it?"),
+                                     TRANS("Overwrite"),
+                                     TRANS("Cancel"),
+                                     getTopLevelComponent(),
+                                     ModalCallbackFunction::create([doCopy](int result) {
+            if (result) {
+                doCopy();
+            }
+        }));
+    }
+    else {
+        doCopy();
+    }
+}
+
+void SonobusAudioProcessorEditor::confirmOverwritePresetAndSave(const File & targetFile)
+{
+    SafePointer<SonobusAudioProcessorEditor> safeThis (this);
+
+    auto doSave = [safeThis, targetFile]() {
+        if (safeThis == nullptr) return;
+        if (safeThis->saveSettingsToFile(targetFile)) {
+            safeThis->mCurrentPresetName = targetFile.getFileNameWithoutExtension();
+        }
+        if (safeThis->menuBarModel) {
+            safeThis->menuBarModel->menuItemsChanged();
+        }
+    };
+
+    if (targetFile.existsAsFile()) {
+        AlertWindow::showOkCancelBox(AlertWindow::WarningIcon,
+                                     TRANS("Preset already exists"),
+                                     TRANS("A preset with that name already exists. Overwrite it?"),
+                                     TRANS("Overwrite"),
+                                     TRANS("Cancel"),
+                                     getTopLevelComponent(),
+                                     ModalCallbackFunction::create([doSave](int result) {
+            if (result) {
+                doSave();
+            }
+        }));
+    }
+    else {
+        doSave();
+    }
+}
+
+void SonobusAudioProcessorEditor::saveCurrentAsPreset()
+{
+    auto dir = getPresetDir();
+    if (!dir.exists()) {
+        dir.createDirectory();
+    }
+
+    auto alert = std::make_unique<AlertWindow>(TRANS("Save Current As Preset"),
+                                                TRANS("Enter a name for the preset:"),
+                                                AlertWindow::QuestionIcon,
+                                                getTopLevelComponent());
+    alert->addTextEditor("name", mCurrentPresetName, TRANS("Preset name:"));
+    alert->addButton(TRANS("Save"), 1, KeyPress(KeyPress::returnKey));
+    alert->addButton(TRANS("Cancel"), 0, KeyPress(KeyPress::escapeKey));
+
+    SafePointer<SonobusAudioProcessorEditor> safeThis (this);
+    // the alert deletes itself after dismissal (deleteWhenDismissed); the
+    // callback runs before deletion, so capturing the raw pointer and reading
+    // its text editor from the callback is safe
+    auto * rawAlert = alert.release();
+    rawAlert->enterModalState(true, ModalCallbackFunction::create([safeThis, rawAlert](int result) {
+        if (safeThis == nullptr) return;
+
+        if (result == 1) {
+            auto name = safeThis->sanitizePresetName(rawAlert->getTextEditorContents("name"));
+            auto targetFile = safeThis->getPresetDir().getChildFile(name).withFileExtension("sonobus");
+            safeThis->confirmOverwritePresetAndSave(targetFile);
+        }
+    }), true);
+}
+
+void SonobusAudioProcessorEditor::importPresetFromFile()
+{
+    auto dir = getPresetDir();
+    if (!dir.exists()) {
+        dir.createDirectory();
+    }
+
+    SafePointer<SonobusAudioProcessorEditor> safeThis (this);
+
+    mFileChooser.reset(new FileChooser(TRANS("Choose a setup file to import"),
+                                       dir,
+                                       "*.sonobus",
+                                       true, false, getTopLevelComponent()));
+
+    mFileChooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                               [safeThis] (const FileChooser& chooser) mutable
+    {
+        auto results = chooser.getURLResults();
+        if (safeThis != nullptr && results.size() > 0)
+        {
+            auto url = results.getReference (0);
+            if (url.isLocalFile()) {
+                File srcfile = url.getLocalFile();
+                auto targetFile = safeThis->getPresetDir().getChildFile(srcfile.getFileNameWithoutExtension()).withFileExtension("sonobus");
+                if (srcfile != targetFile) {
+                    safeThis->confirmOverwritePresetAndSaveFrom(srcfile, targetFile);
+                }
+            }
+        }
+
+        if (safeThis) {
+            safeThis->mFileChooser.reset();
+        }
+
+    }, nullptr);
+}
+
+void SonobusAudioProcessorEditor::revealPresetFolder()
+{
+    auto dir = getPresetDir();
+    if (!dir.exists()) {
+        dir.createDirectory();
+    }
+    dir.revealToUser();
+}
+
+
 
 void SonobusAudioProcessorEditor::updateSliderSnap()
 {
@@ -5398,6 +5603,7 @@ bool SonobusAudioProcessorEditor::setupLocalisation(const String & overrideLang)
 enum
 {
     MenuFileIndex = 0,
+    MenuPresetsIndex,
     MenuConnectIndex,
     MenuGroupIndex,
     MenuTransportIndex,
@@ -5940,6 +6146,31 @@ void SonobusAudioProcessorEditor::populateRecentSetupsMenu(PopupMenu & popup)
 
 
 
+void SonobusAudioProcessorEditor::buildPresetsMenu(PopupMenu & popup)
+{
+    // dynamic preset list; checkmark on the currently applied preset
+    auto presets = getPresetFiles();
+
+    if (presets.isEmpty()) {
+        popup.addItem(TRANS("No presets saved yet"), false, false, nullptr);
+    }
+    else {
+        for (auto & file : presets) {
+            auto name = file.getFileNameWithoutExtension();
+            popup.addItem(name,
+                           true,
+                           name == mCurrentPresetName,
+                           [this, file]() { applyPreset(file); });
+        }
+    }
+
+    popup.addSeparator();
+    popup.addItem(TRANS("Save Current As Preset..."), [this]() { saveCurrentAsPreset(); });
+    popup.addItem(TRANS("Import From File..."), [this]() { importPresetFromFile(); });
+    popup.addItem(TRANS("Reveal Presets Folder"), [this]() { revealPresetFolder(); });
+}
+
+
 #pragma MenuBarModel
 
 
@@ -5947,6 +6178,7 @@ void SonobusAudioProcessorEditor::populateRecentSetupsMenu(PopupMenu & popup)
 StringArray SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuBarNames()
 {
     return StringArray(TRANS("File"),
+                       TRANS("Presets"),
                        TRANS("Connect"),
                        TRANS("Group"),
                        TRANS("Transport"),
@@ -5987,6 +6219,10 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
             retval.addSeparator();
             retval.addCommandItem (&parent.commandManager, StandardApplicationCommandIDs::quit);
 #endif
+            break;
+        case MenuPresetsIndex:
+            // built fresh on every open, so the list always reflects the dir
+            parent.buildPresetsMenu(retval);
             break;
         case MenuConnectIndex:
             retval.addCommandItem (&parent.commandManager, SonobusCommands::Connect);
@@ -6034,7 +6270,7 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
         case MenuHelpIndex:
             break;
     }
-    
+
     return retval;
 }
 
