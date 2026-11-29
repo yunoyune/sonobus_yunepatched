@@ -843,6 +843,10 @@ public:
     void setLanguageOverrideCode(const String & code) { mLangOverrideCode = code; }
     String getLanguageOverrideCode() const { return mLangOverrideCode; }
 
+    // when running standalone, language comes from the global application
+    // settings and is not overridden by plugin/preset state
+    bool isRunningStandalone() const { return mIsStandaloneApp; }
+
     void setUseUniversalFont(bool flag) { mUseUniversalFont = flag; }
     bool getUseUniversalFont() const { return mUseUniversalFont; }
 
@@ -1295,6 +1299,7 @@ private:
     
     String mLangOverrideCode;
     bool mUseUniversalFont = false;
+    bool mIsStandaloneApp = false;
 
     // main state
     AudioProcessorValueTreeState mState;

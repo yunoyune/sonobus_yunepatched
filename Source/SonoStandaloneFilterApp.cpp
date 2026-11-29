@@ -456,11 +456,24 @@ public:
 
 
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
+                // language is a global application setting in standalone mode:
+                // seed it from the app settings (before any state load gets applied)
+                if (auto * props = appProperties.getUserSettings()) {
+                    String lang = props->getValue("languageOverrideCode", "");
+                    sonoproc->setLanguageOverrideCode(lang);
+                }
+
                 if (sonoproc->hasEditor()) {
                     if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(sonoproc->createEditorIfNeeded())) {
-                        sonoeditor->saveSettingsIfNeeded = [this]() {
+                        sonoeditor->saveSettingsIfNeeded = [this, sonoproc]() {
                             mainWindow->pluginHolder->savePluginState();
                             mainWindow->pluginHolder->saveAudioDeviceState();
+
+                            // persist language choice as a global application setting
+                            if (auto * props = appProperties.getUserSettings()) {
+                                props->setValue("languageOverrideCode", sonoproc->getLanguageOverrideCode());
+                            }
+
                             appProperties.saveIfNeeded();
                         };
 
@@ -518,6 +531,12 @@ public:
             pluginHolder.reset (createHeadlessPlugin());
 
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(pluginHolder->processor.get())) {
+
+                // language is a global application setting in standalone mode
+                if (auto * props = appProperties.getUserSettings()) {
+                    String lang = props->getValue("languageOverrideCode", "");
+                    sonoproc->setLanguageOverrideCode(lang);
+                }
 
                 // apply command line connection stuff
 

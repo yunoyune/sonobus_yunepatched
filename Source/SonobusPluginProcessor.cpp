@@ -785,6 +785,7 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     mDefaultAudioFormatParam = mState.getParameter(paramDefaultSendQual);
 
     const bool isplugin = !JUCEApplicationBase::isStandaloneApp();
+    mIsStandaloneApp = !isplugin;
     if (isplugin) {
         // default dry to 1.0 if plugin
         mDry = 1.0;
@@ -8884,7 +8885,12 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
             setLastSoundboardWidth((int)extraTree.getProperty(lastSoundboardWidthKey, (int)mLastSoundboardWidth));
             setLastSoundboardShown(extraTree.getProperty(lastSoundboardShownKey, mLastSoundboardShown));
             mCurrentUsername = extraTree.getProperty(lastUsernameKey, mCurrentUsername);
-            mLangOverrideCode = extraTree.getProperty(langOverrideCodeKey, mLangOverrideCode);
+            // language is a global application setting when running standalone,
+            // so preset/plugin state must not override it there; plugin mode
+            // keeps restoring it from the state for session persistence
+            if (!mIsStandaloneApp) {
+                mLangOverrideCode = extraTree.getProperty(langOverrideCodeKey, mLangOverrideCode);
+            }
             mUseUniversalFont = extraTree.getProperty(useUnivFontKey, mUseUniversalFont);
             setChatFontSizeOffset((int) extraTree.getProperty(chatFontSizeOffsetKey, (int)mChatFontSizeOffset));
             setChatUseFixedWidthFont(extraTree.getProperty(chatUseFixedWidthFontKey, mChatUseFixedWidthFont));;
