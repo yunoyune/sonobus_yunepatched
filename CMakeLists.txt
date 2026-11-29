@@ -18,6 +18,10 @@ endif()
 # If we are compiling for Mac OS we want to target OS versions down to 10.9
 option(UniversalBinary "Build universal binary for mac" ON)
 
+# Log level for the AoO library (deps/aoo): 0: error, 1: warning (default), 2: verbose, 3: debug.
+# Only raise this when diagnosing network issues; it prints to stderr.
+set(SONOBUS_AOO_LOGLEVEL "1" CACHE STRING "AoO library LOGLEVEL (0=error, 1=warning, 2=verbose, 3=debug)")
+
 if (APPLE)
     set (CMAKE_OSX_DEPLOYMENT_TARGET "10.10" CACHE INTERNAL "")
     if (UniversalBinary)
@@ -455,6 +459,7 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
         JUCE_LOAD_CURL_SYMBOLS_LAZILY=1
         FF_AUDIO_ALLOW_ALLOCATIONS_IN_MEASURE_BLOCK=0
         SONOBUS_BUILD_VERSION="${VERSION}"
+        LOGLEVEL=${SONOBUS_AOO_LOGLEVEL}
         ${PLAT_COMPILE_DEFS} )
 
     juce_add_binary_data("${target_name}_SBData" SOURCES
