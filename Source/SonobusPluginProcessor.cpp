@@ -8935,9 +8935,20 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
                 for (auto channelGroupTree : inputChannelGroupsTree) {
                     if (!channelGroupTree.isValid()) continue;
                     if (i >= MAX_CHANGROUPS) break;
-                    
+
                     mInputChannelGroups[i].params.setFromValueTree(channelGroupTree);
-                    
+
+                    // flag the FX params for recommit so the restored
+                    // compressor/expander/EQ/limiter/monitor delay values reach
+                    // the running DSP on the next audio callback (setFromValueTree
+                    // only updates the struct; the flags make processBlock /
+                    // processMonitor commit them, no device reopen required)
+                    mInputChannelGroups[i].compressorParamsChanged = true;
+                    mInputChannelGroups[i].expanderParamsChanged = true;
+                    mInputChannelGroups[i].eqParamsChanged = true;
+                    mInputChannelGroups[i].limiterParamsChanged = true;
+                    mInputChannelGroups[i].monitorDelayParamsChanged = true;
+
                     ++i;
                 }
                 
