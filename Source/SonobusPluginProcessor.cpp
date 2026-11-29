@@ -8434,6 +8434,9 @@ ValueTree AooServerConnectionInfo::getValueTree() const
     item.setProperty("serverPort", serverPort, nullptr);
     item.setProperty("timestamp", timestamp, nullptr);
     item.setProperty("groupIsPublic", groupIsPublic, nullptr);
+    item.setProperty("directPeerHost", directPeerHost, nullptr);
+    item.setProperty("directPeerPort", directPeerPort, nullptr);
+    item.setProperty("isDirectConnection", isDirectConnection, nullptr);
 
     return item;
 }
@@ -8448,6 +8451,9 @@ void AooServerConnectionInfo::setFromValueTree(const ValueTree & item)
     serverPort = item.getProperty("serverPort", serverPort);
     timestamp = item.getProperty("timestamp", timestamp);
     groupIsPublic = item.getProperty("groupIsPublic", groupIsPublic);
+    directPeerHost = item.getProperty("directPeerHost", directPeerHost);
+    directPeerPort = item.getProperty("directPeerPort", directPeerPort);
+    isDirectConnection = item.getProperty("isDirectConnection", isDirectConnection);
 }
 
 

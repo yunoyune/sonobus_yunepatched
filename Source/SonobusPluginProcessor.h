@@ -49,7 +49,12 @@ struct AooServerConnectionInfo
     bool   groupIsPublic = false;
     String serverHost;
     int    serverPort;
-    
+
+    // direct peer connection (peer to peer, no server/group involved)
+    String directPeerHost;
+    int    directPeerPort = 0;
+    bool   isDirectConnection = false;
+
     int64 timestamp; // milliseconds since 1970
 };
 
@@ -98,6 +103,9 @@ inline bool operator==(const AooServerConnectionInfo& lhs, const AooServerConnec
              && lhs.groupPassword == rhs.groupPassword
              && lhs.serverHost == rhs.serverHost
              && lhs.serverPort == rhs.serverPort
+             && lhs.isDirectConnection == rhs.isDirectConnection
+             && lhs.directPeerHost == rhs.directPeerHost
+             && lhs.directPeerPort == rhs.directPeerPort
              );
 }
 
