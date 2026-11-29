@@ -329,8 +329,8 @@ public:
     String getCurrentUsername() const { return mCurrentUsername; }
 
     // current connection info (last group or direct connection made), used to persist session state in presets
-    void setCurrentConnectionInfo(const AooServerConnectionInfo & info) { mCurrentConnectionInfo = info; }
-    AooServerConnectionInfo getCurrentConnectionInfo() const { return mCurrentConnectionInfo; }
+    void setCurrentConnectionInfo(const AooServerConnectionInfo & info) { const ScopedLock sl (mConnectionInfoLock); mCurrentConnectionInfo = info; }
+    AooServerConnectionInfo getCurrentConnectionInfo() const { const ScopedLock sl (mConnectionInfoLock); return mCurrentConnectionInfo; }
 
     // peer stuff
     
@@ -1153,8 +1153,11 @@ private:
     bool mPendingReconnect = false;
     bool mRecoveringFromServerLoss = false;
 
-    // last connection info (group or direct) made by the user; persisted into state for presets
+    // last connection info (group or direct) made by the user; persisted into state for presets.
+    // Written from the aoo EventThread (connect/join paths) and read on the host/message thread
+    // when saving state; guard all accesses with mConnectionInfoLock
     AooServerConnectionInfo mCurrentConnectionInfo;
+    CriticalSection  mConnectionInfoLock;
     
     class ServerReconnectTimer : public Timer
     {
