@@ -79,6 +79,9 @@ public:
     bool getServerGroupAndPasswordText(String & retgroup, String & retpass) const;
 
     void updateRecents();
+    void updateDirectRecents();
+
+    void connectToDirectAddress(const String & host, int port);
 
     void updateServerStatusLabel(const String & mesg, bool mainonly);
     void updateServerFieldsFromConnectionInfo();
@@ -93,7 +96,6 @@ protected:
     void configServerLabel(Label *label);
 
     void publicGroupLogin();
-    void showAdvancedMenu();
 
 
     SonobusAudioProcessor& processor;
@@ -154,13 +156,14 @@ protected:
     std::unique_ptr<Label> mMainStatusLabel;
 
     std::unique_ptr<TabbedComponent> mConnectTab;
-    std::unique_ptr<Component> mDirectConnectContainer;
     std::unique_ptr<Viewport> mServerConnectViewport;
     std::unique_ptr<Component> mServerConnectContainer;
     std::unique_ptr<Viewport> mPublicServerConnectViewport;
     std::unique_ptr<Component> mPublicServerConnectContainer;
     std::unique_ptr<Component> mRecentsContainer;
     std::unique_ptr<GroupComponent> mRecentsGroup;
+    std::unique_ptr<Component> mDirectColumnContainer;
+    std::unique_ptr<GroupComponent> mDirectGroup;
 
     std::unique_ptr<DrawableRectangle> mConnectComponentBg;
     std::unique_ptr<Label> mConnectTitle;
@@ -168,8 +171,6 @@ protected:
     std::unique_ptr<SonoDrawableButton> mConnectMenuButton;
 
     std::unique_ptr<TabbedComponent> mSettingsTab;
-
-    WeakReference<Component> directConnectCalloutBox;
 
 
     class RecentsListModel : public ListBoxModel
@@ -206,6 +207,38 @@ protected:
 
     std::unique_ptr<ListBox> mRecentsListBox;
     std::unique_ptr<SonoTextButton> mClearRecentsButton;
+
+    // direct connection recents (raw host:port entries)
+    class DirectRecentsListModel : public ListBoxModel
+    {
+    public:
+        DirectRecentsListModel(ConnectView * parent_);
+        int getNumRows() override;
+        String getNameForRow (int rowNumber) override;
+        void deleteKeyPressed (int) override;
+        void returnKeyPressed (int) override;
+
+        void     paintListBoxItem (int rowNumber, Graphics &g, int width, int height, bool rowIsSelected) override;
+        void listBoxItemClicked (int rowNumber, const MouseEvent& e) override;
+        void selectedRowsChanged(int lastRowSelected) override;
+
+        void updateState();
+
+    protected:
+        ConnectView * parent;
+
+        std::unique_ptr<Drawable> linkDrawable;
+        std::unique_ptr<Drawable> removeImage;
+
+        int cachedWidth = 0;
+        int removeButtonX = 0;
+
+        Array<AooServerConnectionInfo> recents;
+    };
+    DirectRecentsListModel directRecentsListModel;
+
+    std::unique_ptr<ListBox> mDirectRecentsListBox;
+    std::unique_ptr<SonoTextButton> mClearDirectRecentsButton;
 
     // public groups stuff
     class PublicGroupsListModel : public ListBoxModel
@@ -252,7 +285,6 @@ protected:
     FlexBox servButtonBox;
     FlexBox localAddressBox;
     FlexBox addressBox;
-    FlexBox remoteBox;
 
     FlexBox publicGroupsBox;
     FlexBox publicServAddressBox;
@@ -267,6 +299,10 @@ protected:
 
     FlexBox recentsBox;
     FlexBox clearRecentsBox;
+
+    FlexBox directColumnBox;
+    FlexBox directRecentsBox;
+    FlexBox clearDirectRecentsBox;
 
     int minHeight;
     
