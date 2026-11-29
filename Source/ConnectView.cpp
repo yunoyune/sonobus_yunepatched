@@ -111,14 +111,6 @@ directRecentsListModel(this)
     mConnectCloseButton->addListener(this);
     mConnectCloseButton->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
 
-    mConnectMenuButton = std::make_unique<SonoDrawableButton>("menu", DrawableButton::ButtonStyle::ImageFitted);
-    std::unique_ptr<Drawable> dotimg(Drawable::createFromImageData(BinaryData::dots_icon_png, BinaryData::dots_icon_pngSize));
-    mConnectMenuButton->setTitle(TRANS("Menu"));
-    mConnectMenuButton->setImages(dotimg.get());
-    mConnectMenuButton->addListener(this);
-    mConnectMenuButton->setColour(DrawableButton::backgroundColourId, Colours::transparentBlack);
-    mConnectMenuButton->setAlpha(0.7f);
-
     mDirectConnectButton = std::make_unique<TextButton>("directconnect");
     mDirectConnectButton->setButtonText(TRANS("Direct Connect"));
     mDirectConnectButton->addListener(this);
@@ -409,7 +401,6 @@ directRecentsListModel(this)
     addAndMakeVisible(mConnectTab.get());
     addAndMakeVisible(mConnectTitle.get());
     addAndMakeVisible(mConnectCloseButton.get());
-    addAndMakeVisible(mConnectMenuButton.get());
     addAndMakeVisible(mDirectGroup.get());
 
 
@@ -705,7 +696,6 @@ void ConnectView::updateLayout()
     connectTitleBox.flexDirection = FlexBox::Direction::row;
     connectTitleBox.items.add(FlexItem(50, minitemheight, *mConnectCloseButton).withMargin(2));
     connectTitleBox.items.add(FlexItem(80, minitemheight, *mConnectTitle).withMargin(2).withFlex(1));
-    connectTitleBox.items.add(FlexItem(50, minitemheight, *mConnectMenuButton).withMargin(2));
 
     connectHorizBox.items.clear();
     connectHorizBox.flexDirection = FlexBox::Direction::row;
@@ -1187,9 +1177,6 @@ void ConnectView::buttonClicked (Button* buttonThatWasClicked)
         processor.setWatchPublicGroups(false);
 
         updateState();
-    }
-    else if (buttonThatWasClicked == mConnectMenuButton.get()) {
-        // the direct connect UI is now a persistent column; nothing else in the menu
     }
     else if (buttonThatWasClicked == mClearRecentsButton.get()) {
         processor.clearRecentServerConnectionInfos();

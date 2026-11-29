@@ -168,7 +168,6 @@ protected:
     std::unique_ptr<DrawableRectangle> mConnectComponentBg;
     std::unique_ptr<Label> mConnectTitle;
     std::unique_ptr<SonoDrawableButton> mConnectCloseButton;
-    std::unique_ptr<SonoDrawableButton> mConnectMenuButton;
 
     std::unique_ptr<TabbedComponent> mSettingsTab;
 
