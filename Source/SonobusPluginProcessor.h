@@ -53,6 +53,7 @@ struct AooServerConnectionInfo
     // direct peer connection info (no server involved); backward compatible with old files
     String directPeerHost;
     int    directPeerPort = 0;
+    bool   isDirectConnection = false;
 
     int64 timestamp; // milliseconds since 1970
 };
@@ -102,6 +103,7 @@ inline bool operator==(const AooServerConnectionInfo& lhs, const AooServerConnec
              && lhs.groupPassword == rhs.groupPassword
              && lhs.serverHost == rhs.serverHost
              && lhs.serverPort == rhs.serverPort
+             && lhs.isDirectConnection == rhs.isDirectConnection
              && lhs.directPeerHost == rhs.directPeerHost
              && lhs.directPeerPort == rhs.directPeerPort
              );

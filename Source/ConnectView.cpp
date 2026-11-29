@@ -36,7 +36,8 @@ ConnectView::ConnectView(SonobusAudioProcessor& proc, AooServerConnectionInfo & 
 : Component(), processor(proc), currConnectionInfo(info),
 recentsListModel(this),
 recentsGroupFont (17.0 * SonoLookAndFeel::getFontScale(), Font::bold), recentsNameFont(15 * SonoLookAndFeel::getFontScale(), Font::plain), recentsInfoFont(13 * SonoLookAndFeel::getFontScale(), Font::plain),
-publicGroupsListModel(this)
+publicGroupsListModel(this),
+directRecentsListModel(this)
 {
     setColour (nameTextColourId, Colour::fromFloatRGBA(1.0f, 1.0f, 1.0f, 0.9f));
     setColour (selectedColourId, Colour::fromFloatRGBA(0.0f, 0.4f, 0.8f, 0.5f));
@@ -49,7 +50,7 @@ publicGroupsListModel(this)
     mConnectTab->getTabbedButtonBar().setColour(TabbedButtonBar::frontTextColourId, Colour::fromFloatRGBA(0.4, 0.8, 1.0, 1.0));
     mConnectTab->getTabbedButtonBar().setColour(TabbedButtonBar::frontOutlineColourId, Colour::fromFloatRGBA(0.4, 0.8, 1.0, 0.5));
 
-    mDirectConnectContainer = std::make_unique<Component>();
+    mDirectColumnContainer = std::make_unique<Component>();
     mServerConnectContainer = std::make_unique<Component>();
     mPublicServerConnectContainer = std::make_unique<Component>();
     mServerConnectViewport = std::make_unique<Viewport>();
@@ -68,7 +69,6 @@ publicGroupsListModel(this)
     mConnectTab->addTab(TRANS("RECENTS"), Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mRecentsContainer.get(), false);
     mConnectTab->addTab(TRANS("PRIVATE GROUP"), Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mServerConnectViewport.get(), false);
     mConnectTab->addTab(TRANS("PUBLIC GROUPS"), Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mPublicServerConnectContainer.get(), false);
-    //mConnectTab->addTab(TRANS("DIRECT"), Colour::fromFloatRGBA(0.1, 0.1, 0.1, 1.0), mDirectConnectContainer.get(), false);
 
 
 
@@ -247,6 +247,33 @@ publicGroupsListModel(this)
     mClearRecentsButton->addListener(this);
     mClearRecentsButton->setTextJustification(Justification::centred);
 
+    // DIRECT column
+    mDirectGroup = std::make_unique<GroupComponent>("", TRANS("DIRECT"));
+    mDirectGroup->setColour(GroupComponent::textColourId, Colour::fromFloatRGBA(0.8, 0.8, 0.8, 0.8));
+    mDirectGroup->setColour(GroupComponent::outlineColourId, Colour::fromFloatRGBA(0.8, 0.8, 0.8, 0.1));
+    mDirectGroup->setTextLabelPosition(Justification::centred);
+
+    mClearDirectRecentsButton = std::make_unique<SonoTextButton>("cleardirectrecent");
+    mClearDirectRecentsButton->setButtonText(TRANS("Clear All"));
+    mClearDirectRecentsButton->addListener(this);
+    mClearDirectRecentsButton->setTextJustification(Justification::centred);
+
+    mDirectRecentsListBox = std::make_unique<ListBox>("directrecentslist");
+    mDirectRecentsListBox->setColour (ListBox::outlineColourId, Colour::fromFloatRGBA(0.7, 0.7, 0.7, 0.0));
+    mDirectRecentsListBox->setColour (ListBox::backgroundColourId, Colour::fromFloatRGBA(0.1, 0.12, 0.1, 0.0f));
+    mDirectRecentsListBox->setColour (ListBox::textColourId, Colours::whitesmoke.withAlpha(0.8f));
+    mDirectRecentsListBox->setTitle(TRANS("Direct Recents List"));
+    mDirectRecentsListBox->setOutlineThickness (1);
+#if JUCE_IOS || JUCE_ANDROID
+    mDirectRecentsListBox->getViewport()->setScrollOnDragEnabled(true);
+#endif
+    mDirectRecentsListBox->getViewport()->setScrollBarsShown(true, false);
+    mDirectRecentsListBox->setMultipleSelectionEnabled (false);
+    mDirectRecentsListBox->setRowHeight(38);
+    mDirectRecentsListBox->setModel (&directRecentsListModel);
+    mDirectRecentsListBox->setRowSelectedOnMouseDown(true);
+    mDirectRecentsListBox->setRowClickedOnMouseDown(false);
+
     mRecentsListBox = std::make_unique<ListBox>("recentslist");
     mRecentsListBox->setColour (ListBox::outlineColourId, Colour::fromFloatRGBA(0.7, 0.7, 0.7, 0.0));
     mRecentsListBox->setColour (ListBox::backgroundColourId, Colour::fromFloatRGBA(0.1, 0.12, 0.1, 0.0f));
@@ -330,12 +357,16 @@ publicGroupsListModel(this)
 
 
     // parenting
-    mDirectConnectContainer->addAndMakeVisible(mDirectConnectButton.get());
-    mDirectConnectContainer->addAndMakeVisible(mAddRemoteHostEditor.get());
-    mDirectConnectContainer->addAndMakeVisible(mRemoteAddressStaticLabel.get());
-    mDirectConnectContainer->addAndMakeVisible(mDirectConnectDescriptionLabel.get());
-    mDirectConnectContainer->addAndMakeVisible(mLocalAddressLabel.get());
-    mDirectConnectContainer->addAndMakeVisible(mLocalAddressStaticLabel.get());
+    // DIRECT column parenting: group holds the connect input and the direct recents list
+    mDirectGroup->addAndMakeVisible(mDirectColumnContainer.get());
+    mDirectColumnContainer->addAndMakeVisible(mAddRemoteHostEditor.get());
+    mDirectColumnContainer->addAndMakeVisible(mRemoteAddressStaticLabel.get());
+    mDirectColumnContainer->addAndMakeVisible(mDirectConnectButton.get());
+    mDirectColumnContainer->addAndMakeVisible(mDirectConnectDescriptionLabel.get());
+    mDirectColumnContainer->addAndMakeVisible(mLocalAddressLabel.get());
+    mDirectColumnContainer->addAndMakeVisible(mLocalAddressStaticLabel.get());
+    mDirectColumnContainer->addAndMakeVisible(mDirectRecentsListBox.get());
+    mDirectColumnContainer->addAndMakeVisible(mClearDirectRecentsButton.get());
 
     mServerConnectContainer->addAndMakeVisible(mServerConnectButton.get());
     mServerConnectContainer->addAndMakeVisible(mServerHostEditor.get());
@@ -379,6 +410,7 @@ publicGroupsListModel(this)
     addAndMakeVisible(mConnectTitle.get());
     addAndMakeVisible(mConnectCloseButton.get());
     addAndMakeVisible(mConnectMenuButton.get());
+    addAndMakeVisible(mDirectGroup.get());
 
 
     std::istringstream gramstream(std::string(BinaryData::wordmaker_g, BinaryData::wordmaker_gSize));
@@ -469,6 +501,7 @@ void ConnectView::updateState()
     updateServerFieldsFromConnectionInfo();
 
     updateRecents();
+    updateDirectRecents();
 
     if (firstTimeConnectShow) {
         if (mConnectTab->getNumTabs() > 2) {
@@ -527,15 +560,6 @@ void ConnectView::updateLayout()
     addressBox.items.add(FlexItem(servLabelWidth, 18, *mRemoteAddressStaticLabel).withMargin(2).withFlex(0.25));
     addressBox.items.add(FlexItem(172, minitemheight, *mAddRemoteHostEditor).withMargin(2).withFlex(1));
 
-
-    remoteBox.items.clear();
-    remoteBox.flexDirection = FlexBox::Direction::column;
-    remoteBox.items.add(FlexItem(5, 8).withFlex(0));
-    remoteBox.items.add(FlexItem(180, minitemheight, addressBox).withMargin(2).withFlex(0));
-    remoteBox.items.add(FlexItem(minButtonWidth, minitemheight, *mDirectConnectButton).withMargin(8).withFlex(0).withMinWidth(100));
-    remoteBox.items.add(FlexItem(180, 2*minitemheight, *mDirectConnectDescriptionLabel).withMargin(2).withFlex(1).withMaxHeight(150));
-    remoteBox.items.add(FlexItem(60, minitemheight, localAddressBox).withMargin(2).withFlex(0));
-    remoteBox.items.add(FlexItem(10, 0).withFlex(1));
 
     servAddressBox.items.clear();
     servAddressBox.flexDirection = FlexBox::Direction::row;
@@ -653,6 +677,29 @@ void ConnectView::updateLayout()
     recentsBox.items.add(FlexItem(minButtonWidth, minitemheight, clearRecentsBox).withMargin(1).withFlex(0));
     recentsBox.items.add(FlexItem(10, 5).withMargin(0).withFlex(0));
 
+    // direct column
+    clearDirectRecentsBox.items.clear();
+    clearDirectRecentsBox.flexDirection = FlexBox::Direction::row;
+    clearDirectRecentsBox.items.add(FlexItem(10, 5).withMargin(0).withFlex(1));
+    clearDirectRecentsBox.items.add(FlexItem(minButtonWidth, minitemheight, *mClearDirectRecentsButton).withMargin(0).withFlex(0));
+    clearDirectRecentsBox.items.add(FlexItem(10, 5).withMargin(0).withFlex(1));
+
+    directRecentsBox.items.clear();
+    directRecentsBox.flexDirection = FlexBox::Direction::column;
+    directRecentsBox.items.add(FlexItem(minButtonWidth, minitemheight, *mDirectRecentsListBox).withMargin(6).withFlex(1));
+    directRecentsBox.items.add(FlexItem(minButtonWidth, minitemheight, clearDirectRecentsBox).withMargin(1).withFlex(0));
+    directRecentsBox.items.add(FlexItem(10, 5).withMargin(0).withFlex(0));
+
+    directColumnBox.items.clear();
+    directColumnBox.flexDirection = FlexBox::Direction::column;
+    directColumnBox.items.add(FlexItem(5, 4).withFlex(0));
+    directColumnBox.items.add(FlexItem(100, 2*minitemheight, *mDirectConnectDescriptionLabel).withMargin(2).withFlex(0).withMaxHeight(110));
+    directColumnBox.items.add(FlexItem(180, minitemheight, addressBox).withMargin(2).withFlex(0));
+    directColumnBox.items.add(FlexItem(minButtonWidth, minitemheight, *mDirectConnectButton).withMargin(4).withFlex(0).withMinWidth(100));
+    directColumnBox.items.add(FlexItem(60, minitemheight, localAddressBox).withMargin(2).withFlex(0));
+    directColumnBox.items.add(FlexItem(5, 6).withFlex(0));
+    directColumnBox.items.add(FlexItem(100, minitemheight, directRecentsBox).withMargin(1).withFlex(1));
+
     // main layout
     connectTitleBox.items.clear();
     connectTitleBox.flexDirection = FlexBox::Direction::row;
@@ -666,6 +713,10 @@ void ConnectView::updateLayout()
     if (mConnectTab->getNumTabs() < 3) {
         connectHorizBox.items.add(FlexItem(335, 100, *mRecentsGroup).withMargin(3).withFlex(0));
     }
+    // persistent DIRECT column to the right of everything else
+    // narrower in narrow windows where the recents tab is shown as a tab
+    int directColumnWidth = (getWidth() > 700) ? 335 : 250;
+    connectHorizBox.items.add(FlexItem(directColumnWidth, 100, *mDirectGroup).withMargin(3).withFlex(0));
 
     mainBox.items.clear();
     mainBox.flexDirection = FlexBox::Direction::column;
@@ -713,7 +764,6 @@ void ConnectView::resized()  {
                                        mServerConnectViewport->getWidth() - (mServerConnectViewport->getHeight() < minHeight ? mServerConnectViewport->getScrollBarThickness() : 0 ),
                                        jmax(minHeight, mServerConnectViewport->getHeight()));
 
-    //remoteBox.performLayout(mDirectConnectContainer->getLocalBounds().withSizeKeepingCentre(jmin(400, mDirectConnectContainer->getWidth()), mDirectConnectContainer->getHeight()));
     serverBox.performLayout(mServerConnectContainer->getLocalBounds().withSizeKeepingCentre(jmin(400, mServerConnectContainer->getWidth()), mServerConnectContainer->getHeight()));
 
     //mPublicServerConnectContainer->setBounds(0,0,
@@ -733,10 +783,15 @@ void ConnectView::resized()  {
     }
     recentsBox.performLayout(mRecentsContainer->getLocalBounds());
 
+    // DIRECT column
+    mDirectColumnContainer->setBounds(mDirectGroup->getLocalBounds().reduced(4).withTrimmedTop(10));
+    directColumnBox.performLayout(mDirectColumnContainer->getLocalBounds());
+
     mServerInfoLabel->setBounds(mServerStatusLabel->getBounds());
 
     if (isVisible()) {
         mRecentsListBox->updateContent();
+        mDirectRecentsListBox->updateContent();
     }
 }
 
@@ -991,7 +1046,6 @@ void ConnectView::buttonClicked (Button* buttonThatWasClicked)
 {
     if (buttonThatWasClicked == mDirectConnectButton.get()) {
         String hostport = mAddRemoteHostEditor->getText();
-        //String port = mAddRemotePortEditor->getText();
         // parse it
         StringArray toks = StringArray::fromTokens(hostport, ":/ ", "");
         String host;
@@ -1004,15 +1058,7 @@ void ConnectView::buttonClicked (Button* buttonThatWasClicked)
             port = toks[1].trim().getIntValue();
         }
 
-        if (host.isNotEmpty() && port != 0) {
-            if (processor.connectRemotePeer(host, port, "", "", processor.getValueTreeState().getParameter(SonobusAudioProcessor::paramMainRecvMute)->getValue() == 0)) {
-                setVisible(false);
-                if (auto * callout = dynamic_cast<CallOutBox*>(directConnectCalloutBox.get())) {
-                    callout->dismiss();
-                    directConnectCalloutBox = nullptr;
-                }
-            }
-        }
+        connectToDirectAddress(host, port);
 
     }
     else if (buttonThatWasClicked == mServerConnectButton.get()) {
@@ -1143,62 +1189,25 @@ void ConnectView::buttonClicked (Button* buttonThatWasClicked)
         updateState();
     }
     else if (buttonThatWasClicked == mConnectMenuButton.get()) {
-
-        showAdvancedMenu();
+        // the direct connect UI is now a persistent column; nothing else in the menu
     }
     else if (buttonThatWasClicked == mClearRecentsButton.get()) {
         processor.clearRecentServerConnectionInfos();
         updateRecents();
+        updateDirectRecents();
     }
-
-}
-
-void ConnectView::showAdvancedMenu()
-{
-    // jlc
-    Array<GenericItemChooserItem> items;
-    items.add(GenericItemChooserItem(TRANS("Connect to Raw Address...")));
-
-    Component* dw = mConnectMenuButton->findParentComponentOfClass<AudioProcessorEditor>();
-    if (!dw) dw = mConnectMenuButton->findParentComponentOfClass<Component>();
-    Rectangle<int> bounds =  dw->getLocalArea(nullptr, mConnectMenuButton->getScreenBounds());
-
-    SafePointer<ConnectView> safeThis(this);
-
-    auto callback = [safeThis,dw,bounds](GenericItemChooser* chooser,int index) mutable {
-        if (!safeThis) return;
-        auto wrap = std::make_unique<Viewport>();
-
-        int defWidth = 320;
-#if JUCE_IOS || JUCE_ANDROID
-        int defHeight = 300;
-#else
-        int defHeight = 250;
-#endif
-
-        int extrawidth = 0;
-        if (defHeight > dw->getHeight() - 24) {
-            extrawidth = wrap->getScrollBarThickness() + 1;
+    else if (buttonThatWasClicked == mClearDirectRecentsButton.get()) {
+        // remove only direct connection entries
+        Array<AooServerConnectionInfo> recents;
+        processor.getRecentServerConnectionInfos(recents);
+        for (int i = recents.size() - 1; i >= 0; --i) {
+            if (recents.getReference(i).isDirectConnection) {
+                processor.removeRecentServerConnectionInfo(i);
+            }
         }
-
-        wrap->setSize(jmin(defWidth + extrawidth, dw->getWidth() - 10), jmin(defHeight, dw->getHeight() - 24));
-
-        safeThis->mDirectConnectContainer->setBounds(Rectangle<int>(0,0,defWidth,defHeight));
-
-        wrap->setViewedComponent(safeThis->mDirectConnectContainer.get(), false);
-        safeThis->mDirectConnectContainer->setVisible(true);
-
-        safeThis->remoteBox.performLayout(safeThis->mDirectConnectContainer->getLocalBounds().withSizeKeepingCentre(jmin(400, safeThis->mDirectConnectContainer->getWidth()), safeThis->mDirectConnectContainer->getHeight()));
-
-        // show direct connect container
-        safeThis->directConnectCalloutBox = & CallOutBox::launchAsynchronously (std::move(wrap), bounds , dw, false);
-        if (CallOutBox * box = dynamic_cast<CallOutBox*>(safeThis->directConnectCalloutBox.get())) {
-            box->setDismissalMouseClicksAreAlwaysConsumed(true);
-        }
-
-    };
-
-    GenericItemChooser::launchPopupChooser(items, bounds, dw, callback, -1, dw ? dw->getHeight()-30 : 0);
+        updateDirectRecents();
+        updateRecents();
+    }
 
 }
 
@@ -1296,6 +1305,33 @@ void ConnectView::updateRecents()
     recentsListModel.updateState();
     mRecentsListBox->updateContent();
     mRecentsListBox->deselectAllRows();
+}
+
+void ConnectView::updateDirectRecents()
+{
+    directRecentsListModel.updateState();
+    mDirectRecentsListBox->updateContent();
+    mDirectRecentsListBox->deselectAllRows();
+}
+
+void ConnectView::connectToDirectAddress(const String & host, int port)
+{
+    if (host.isEmpty() || port == 0) {
+        return;
+    }
+
+    if (processor.connectRemotePeer(host, port, "", "", processor.getValueTreeState().getParameter(SonobusAudioProcessor::paramMainRecvMute)->getValue() == 0)) {
+        // record it as a direct connection recent
+        AooServerConnectionInfo info;
+        info.isDirectConnection = true;
+        info.directPeerHost = host;
+        info.directPeerPort = port;
+        info.timestamp = Time::getCurrentTime().toMilliseconds();
+        processor.addRecentServerConnectionInfo(info);
+
+        updateDirectRecents();
+        setVisible(false);
+    }
 }
 
 void ConnectView::updatePublicGroups()
@@ -1522,6 +1558,8 @@ void ConnectView::RecentsListModel::updateState()
 {
     parent->processor.getRecentServerConnectionInfos(recents);
 
+    // only show non-direct connection entries here
+    recents.removeIf([](const AooServerConnectionInfo & info) { return info.isDirectConnection; });
 }
 
 int ConnectView::RecentsListModel::getNumRows()
@@ -1635,6 +1673,146 @@ void ConnectView::RecentsListModel::returnKeyPressed (int rowNumber)
 
     if (rowNumber < recents.size()) {
         parent->connectWithInfo(recents.getReference(rowNumber));
+    }
+}
+
+#pragma DirectRecentsListModel
+
+
+ConnectView::DirectRecentsListModel::DirectRecentsListModel(ConnectView * parent_) : parent(parent_)
+{
+    linkDrawable = Drawable::createFromImageData(BinaryData::link_svg, BinaryData::link_svgSize);
+    removeImage = Drawable::createFromImageData(BinaryData::x_icon_svg, BinaryData::x_icon_svgSize);
+}
+
+
+void ConnectView::DirectRecentsListModel::updateState()
+{
+    parent->processor.getRecentServerConnectionInfos(recents);
+
+    // only show direct connection entries here
+    recents.removeIf([](const AooServerConnectionInfo & info) { return !info.isDirectConnection; });
+}
+
+int ConnectView::DirectRecentsListModel::getNumRows()
+{
+    return recents.size();
+}
+
+String ConnectView::DirectRecentsListModel::getNameForRow (int rowNumber)
+{
+    if (rowNumber < recents.size()) {
+        const auto & info = recents.getReference(rowNumber);
+        String name;
+        name << info.directPeerHost << ":" << info.directPeerPort;
+        return name;
+    }
+    return ListBoxModel::getNameForRow(rowNumber);
+}
+
+
+void ConnectView::DirectRecentsListModel::paintListBoxItem (int rowNumber, Graphics &g, int width, int height, bool rowIsSelected)
+{
+    if (rowNumber >= recents.size()) return;
+
+    if (rowIsSelected) {
+        g.setColour (parent->findColour(selectedColourId));
+        g.fillRect(Rectangle<int>(0,0,width,height));
+    }
+
+    g.setColour(parent->findColour(separatorColourId));
+    g.drawLine(0, height-1, width, height);
+
+    g.setColour (parent->findColour(nameTextColourId));
+    g.setFont (parent->recentsGroupFont);
+
+    AooServerConnectionInfo & info = recents.getReference(rowNumber);
+
+    int removewidth = jmin(36, height - 6);
+    float yratio = 0.6;
+    int adjwidth = width - removewidth;
+
+    float iconsize = height*yratio;
+    float groupheight = height*yratio;
+    linkDrawable->drawWithin(g, Rectangle<float>(0, 0, iconsize, iconsize), RectanglePlacement::fillDestination, 1.0f);
+    String hosttext;
+    hosttext << info.directPeerHost << ":" << info.directPeerPort;
+    g.drawFittedText (hosttext, iconsize + 4, 0, adjwidth - 8 - iconsize, groupheight, Justification::centredLeft, true);
+
+    String infostr;
+    infostr += TRANS("on") + " " + Time(info.timestamp).toString(true, true, false);
+
+    g.setColour (parent->findColour(nameTextColourId).withAlpha(0.5f));
+    g.setFont (parent->recentsInfoFont);
+
+    g.drawFittedText(infostr, 14, height * yratio, adjwidth - 24, height * (1.0f - yratio), Justification::centredTop, true);
+
+    removeImage->drawWithin(g, Rectangle<float>(adjwidth + removewidth*0.25*yratio, height*0.5 - removewidth*0.5*yratio, removewidth*yratio, removewidth*yratio), RectanglePlacement::fillDestination, 0.9);
+
+    removeButtonX = adjwidth;
+    cachedWidth = width;
+}
+
+void ConnectView::DirectRecentsListModel::listBoxItemClicked (int rowNumber, const MouseEvent& e)
+{
+    DBG("Clicked " << rowNumber << "  x: " << e.getPosition().x << "  width: " << cachedWidth);
+
+    if (e.getPosition().x > removeButtonX) {
+        // need the index in the full recents list, not the filtered one
+        Array<AooServerConnectionInfo> allrecents;
+        parent->processor.getRecentServerConnectionInfos(allrecents);
+        if (rowNumber < recents.size()) {
+            const auto & info = recents.getReference(rowNumber);
+            for (int i = 0; i < allrecents.size(); ++i) {
+                if (allrecents.getReference(i).isDirectConnection
+                    && allrecents.getReference(i).directPeerHost == info.directPeerHost
+                    && allrecents.getReference(i).directPeerPort == info.directPeerPort) {
+                    parent->processor.removeRecentServerConnectionInfo(i);
+                    break;
+                }
+            }
+        }
+        parent->updateDirectRecents();
+        parent->updateRecents();
+    }
+    else {
+        const auto & info = recents.getReference(rowNumber);
+        parent->connectToDirectAddress(info.directPeerHost, info.directPeerPort);
+    }
+}
+
+void ConnectView::DirectRecentsListModel::selectedRowsChanged(int rowNumber)
+{
+
+}
+
+void ConnectView::DirectRecentsListModel::deleteKeyPressed (int rowNumber)
+{
+    DBG("delete key pressed");
+    if (rowNumber < recents.size()) {
+        Array<AooServerConnectionInfo> allrecents;
+        parent->processor.getRecentServerConnectionInfos(allrecents);
+        const auto & info = recents.getReference(rowNumber);
+        for (int i = 0; i < allrecents.size(); ++i) {
+            if (allrecents.getReference(i).isDirectConnection
+                && allrecents.getReference(i).directPeerHost == info.directPeerHost
+                && allrecents.getReference(i).directPeerPort == info.directPeerPort) {
+                parent->processor.removeRecentServerConnectionInfo(i);
+                break;
+            }
+        }
+        parent->updateDirectRecents();
+        parent->updateRecents();
+    }
+}
+
+void ConnectView::DirectRecentsListModel::returnKeyPressed (int rowNumber)
+{
+    DBG("return key pressed: " << rowNumber);
+
+    if (rowNumber < recents.size()) {
+        const auto & info = recents.getReference(rowNumber);
+        parent->connectToDirectAddress(info.directPeerHost, info.directPeerPort);
     }
 }
 
