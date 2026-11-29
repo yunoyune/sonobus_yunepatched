@@ -273,6 +273,7 @@ public:
     static String paramInputReverbSize;
     static String paramInputReverbDamping;
     static String paramInputReverbPreDelay;
+    static String paramLogNetworkDiagnostics;
 
     struct EndpointState;
     struct RemoteSink;
@@ -574,6 +575,10 @@ public:
     bool getAutoReconnectToLast() const { return mAutoReconnectLast.get(); }
 
     bool getSyncMetToHost() const { return mSyncMetToHost.get(); }
+
+    // Network diagnostics logging: when enabled, emits a throttled
+    // "NETDIAG" log line per connected peer (default off).
+    bool getLogNetworkDiagnostics() const { return mLogNetworkDiagnostics.get(); }
 
     // misc settings
     bool getSlidersSnapToMousePosition() const { return mSliderSnapToMouse; }
@@ -877,6 +882,11 @@ private:
 
     void sendPingEvent(RemotePeer * peer);
 
+    // Emit a throttled per-peer network diagnostics log line (NETDIAG).
+    // Called from handlePingEvent()/handleSourceEvents() ping handling;
+    // throttled to at most one line per peer every NETDIAG_INTERVAL_MS.
+    void logNetworkDiagnosticsIfDue(RemotePeer * peer, double rtt);
+
     void updateSafetyMuting(RemotePeer * peer);
 
     void setupSourceFormat(RemotePeer * peer, aoo::isource * source, bool latencymode=false);
@@ -994,6 +1004,7 @@ private:
     Atomic<bool>   mSyncMetToHost  { false };
     Atomic<bool>   mSyncMetStartToPlayback  { false };
     Atomic<bool>   mReconnectAfterServerLoss  { true };
+    Atomic<bool>   mLogNetworkDiagnostics  { false };
 
     Atomic<float>   mInputReverbLevel  { 1.0f };
     Atomic<float>   mInputReverbSize  { 0.15f };

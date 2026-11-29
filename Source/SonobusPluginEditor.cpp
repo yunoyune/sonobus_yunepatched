@@ -6016,6 +6016,18 @@ PopupMenu SonobusAudioProcessorEditor::SonobusMenuBarModel::getMenuForIndex (int
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ChatToggle);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::SoundboardToggle);
             retval.addCommandItem (&parent.commandManager, SonobusCommands::ToggleFullInfoView);
+            retval.addSeparator();
+            retval.addItem(TRANS("Log Network Diagnostics"),
+                           true,
+                           parent.processor.getLogNetworkDiagnostics(),
+                           [this]() {
+                               // user-visible toggle for the NETDIAG log lines; default OFF
+                               auto * param = parent.processor.getValueTreeState().getParameter(
+                                   SonobusAudioProcessor::paramLogNetworkDiagnostics);
+                               if (param != nullptr) {
+                                   param->setValueNotifyingHost(param->getValue() < 0.5f ? 1.0f : 0.0f);
+                               }
+                           });
             break;
 
         case MenuHelpIndex:

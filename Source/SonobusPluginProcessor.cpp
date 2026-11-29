@@ -19,6 +19,7 @@
 #include "mtdm.h"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "LatencyMeasurer.h"
 #include "Metronome.h"
@@ -40,6 +41,7 @@ typedef int socklen_t;
 #define MAX_DELAY_SAMPLES 192000
 #define SENDBUFSIZE_SCALAR 2.0f
 #define PEER_PING_INTERVAL_MS 2000.0
+#define NETDIAG_INTERVAL_MS 5000.0
 
 String SonobusAudioProcessor::paramInGain     ("ingain");
 String SonobusAudioProcessor::paramDry     ("dry");
@@ -79,6 +81,7 @@ String SonobusAudioProcessor::paramInputReverbLevel  ("inreverblevel");
 String SonobusAudioProcessor::paramInputReverbSize  ("inreverbsize");
 String SonobusAudioProcessor::paramInputReverbDamping  ("inreverbdamp");
 String SonobusAudioProcessor::paramInputReverbPreDelay  ("inreverbpredelay");
+String SonobusAudioProcessor::paramLogNetworkDiagnostics ("lognetworkdiagnostics");
 
 static String recentsCollectionKey("RecentConnections");
 static String recentsItemKey("ServerConnectionInfo");
@@ -317,6 +320,7 @@ struct SonobusAudioProcessor::RemotePeer {
     double lastDroptime = 0;
     double resetDroptime = 0;
     int64_t lastDropCount = 0;
+    int32_t lastLostBlocks = 0; // blocks lost since last ping, reported by our sink (receive stream)
     double lastNetBufDecrTime = 0;
     float netBufAutoBaseline = 0.0f;
     bool autoNetbufInitCompleted = false;
@@ -324,6 +328,7 @@ struct SonobusAudioProcessor::RemotePeer {
     bool resetSafetyMuted = true;
     float pingTime = 0.0f; // ms
     double lastSendPingTimeMs = -1;
+    double lastNetDiagLogTimeMs = -1.0; // last time a NETDIAG log line was emitted for this peer
     bool   gotNewStylePing = false;
     bool   haveSentFirstPeerInfo = false;
     stats::RunCumulantor1D  smoothPingTime; // ms
@@ -688,6 +693,7 @@ mState (*this, &mUndoManager, "SonoBusAoO",
                                           [](float v, int maxlen) -> String { return String(v, 0) + " ms"; },
                                           [](const String& s) -> float { return s.getFloatValue(); }),
     std::make_unique<AudioParameterBool>(ParameterID(paramSyncMetToFilePlayback, 1), TRANS ("Sync Met to File Playback"), false),
+    std::make_unique<AudioParameterBool>(ParameterID(paramLogNetworkDiagnostics, 1), TRANS ("Log Network Diagnostics"), false),
 
 })
 {
@@ -724,6 +730,7 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     mState.addParameterListener (paramDefaultPeerLevel, this);
     mState.addParameterListener (paramSyncMetToHost, this);
     mState.addParameterListener (paramSyncMetToFilePlayback, this);
+    mState.addParameterListener (paramLogNetworkDiagnostics, this);
     mState.addParameterListener (paramInputReverbSize, this);
     mState.addParameterListener (paramInputReverbLevel, this);
     mState.addParameterListener (paramInputReverbDamping, this);
@@ -3423,6 +3430,103 @@ void SonobusAudioProcessor::sendPingEvent(RemotePeer * peer)
 }
 
 
+void SonobusAudioProcessor::logNetworkDiagnosticsIfDue(RemotePeer * peer, double rtt)
+{
+    if (!peer) return;
+
+    // gated behind a user-visible toggle, default OFF
+    if (!mLogNetworkDiagnostics.get()) return;
+
+    // throttle: at most one line per peer every NETDIAG_INTERVAL_MS
+    double nowtime = Time::getMillisecondCounterHiRes();
+    if (peer->lastNetDiagLogTimeMs > 0 && (nowtime - peer->lastNetDiagLogTimeMs) < NETDIAG_INTERVAL_MS) {
+        return;
+    }
+    peer->lastNetDiagLogTimeMs = nowtime;
+
+    const ScopedReadLock sl (mCoreLock);
+
+    // --- raw ping statistics (EWMA of RTT and its stddev) ---
+    float pingMeanMs = peer->smoothPingTime.xbar;
+    float pingStddevMs = peer->smoothPingTime.s2xx;
+    float halfPingMs = pingMeanMs * 0.5f;
+
+    // --- local jitter buffer (receive side) ---
+    // buffertimeMs is what we configured on our sink for this peer
+    float localJbufMs = jmax((double)peer->buffertimeMs, 1000.0 * currSamplesPerBlock / getSampleRate());
+    float fillRatio = peer->fillRatio.xbar;         // recent fill ratio (0..1)
+    float fillStddev = peer->fillRatioSlow.s2xx;    // slow stddev of fill ratio
+
+    // --- codec info (both directions) ---
+    String recvCodecName = peer->recvFormat.codec == CodecOpus ? "opus" : String::formatted("pcm%d", peer->recvFormat.bitdepth * 8);
+    float recvCodecLat = peer->recvFormat.codec == CodecOpus ? 2.5f : 0.0f;
+
+    int sendformatIndex = peer->formatIndex;
+    if (sendformatIndex < 0 || sendformatIndex >= mAudioFormats.size()) sendformatIndex = 4; //emergency default
+    const AudioCodecFormatInfo & sendformatinfo = mAudioFormats.getReference(sendformatIndex);
+    String sendCodecName = sendformatinfo.codec == CodecOpus ? "opus" : String::formatted("pcm%d", sendformatinfo.bitdepth * 8);
+    float sendCodecLat = sendformatinfo.codec == CodecOpus ? 2.5f : 0.0f;
+
+    // --- remote peer info (reported by the other side) ---
+    // remoteJitterBufMs: their jitter buffer for receiving from us (counts in outgoing path)
+    // remoteInLatMs/remoteOutLatMs: their audio device input/output latency
+    bool hasRemoteInfo = peer->hasRemoteInfo;
+    float remoteJbufMs = peer->remoteJitterBufMs;
+    float remoteInLatMs = peer->remoteInLatMs;
+    float remoteOutLatMs = peer->remoteOutLatMs;
+
+    // --- latency decomposition, same model as getRemotePeerLatencyInfo() ---
+    // incoming path (them -> us): their input latency + half ping + our jitter buffer + decode
+    float incomingMs = recvCodecLat + remoteInLatMs + halfPingMs + localJbufMs;
+    // outgoing path (us -> them): our encode + our output latency is local, half ping + their jitter buffer + their output latency
+    float outgoingMs = sendCodecLat + remoteOutLatMs + halfPingMs + remoteJbufMs;
+
+    // --- loss ---
+    int64_t dropped = peer->dataPacketsDropped;
+    int64_t resent = peer->dataPacketsResent;
+    int32_t lostBlocks = peer->lastLostBlocks;
+
+    String peerName = peer->userName.isNotEmpty() ? peer->userName : peer->endpoint->ipaddr;
+
+    // One line per peer, designed so that someone can answer
+    // "of the total round-trip latency, how much is ping half, jitter buffer, codec, input latency".
+    // Built with string concatenation (not String::formatted) because String::formatted
+    // uses a wide-char printf on Windows where %s would misinterpret char* arguments.
+    String diag;
+    diag << "NETDIAG"
+         << " peer=" << peerName
+         << " addr=" << peer->endpoint->ipaddr << ":" << peer->endpoint->port
+         << String::formatted(" ping_rtt=%.1fms", rtt)
+         << String::formatted(" ping_mean=%.1fms", pingMeanMs)
+         << String::formatted(" ping_stddev=%.2fms", pingStddevMs)
+         << String::formatted(" half_ping=%.1fms", halfPingMs)
+         << String::formatted(" local_jbuf=%.1fms", localJbufMs)
+         << String::formatted(" fill=%.0f%%", fillRatio * 100.0f)
+         << String::formatted("(sd=%.2f)", fillStddev)
+         << String::formatted(" remote_jbuf=%.1fms", remoteJbufMs)
+         << " recv_codec=" << recvCodecName << String::formatted("(+%.1fms)", recvCodecLat)
+         << " send_codec=" << sendCodecName << String::formatted("(+%.1fms)", sendCodecLat)
+         << String::formatted(" remote_in_lat=%.1fms", remoteInLatMs)
+         << String::formatted(" remote_out_lat=%.1fms", remoteOutLatMs)
+         << String::formatted(" est_incoming=%.1fms", incomingMs)
+         << String::formatted(" est_outgoing=%.1fms", outgoingMs)
+         << String::formatted(" est_roundtrip=%.1fms", incomingMs + outgoingMs)
+         << " lost_blocks=" << String(lostBlocks)
+         << " dropped=" << String(dropped)
+         << " resent=" << String(resent);
+    if (!hasRemoteInfo) {
+        diag << " remote_info=unknown(legacy-peer)";
+    }
+
+    DBG(diag);
+    // always-on outputs so the line is visible in release builds when the toggle is on:
+    // stderr for terminal/command-line capture, OutputDebugString for debugger/DebugView capture
+    fprintf(stderr, "%s\n", diag.toRawUTF8());
+    fflush(stderr);
+    Logger::outputDebugString(diag);
+}
+
+
 void SonobusAudioProcessor::handlePingEvent(EndpointState * endpoint, uint64_t tt1, uint64_t tt2, uint64_t tt3)
 {
     double diff1 = aoo_osctime_duration(tt1, tt2) * 1000.0;
@@ -3449,6 +3553,9 @@ void SonobusAudioProcessor::handlePingEvent(EndpointState * endpoint, uint64_t t
     }
 
     peer->gotNewStylePing = true;
+
+    // throttled network diagnostics log line (only when enabled)
+    logNetworkDiagnosticsIfDue(peer, rtt);
 }
 
 
@@ -3482,6 +3589,9 @@ int32_t SonobusAudioProcessor::handleSourceEvents(const aoo_event ** events, int
                 if (!peer->hasRealLatency) {
                     peer->totalEstLatency =  peer->smoothPingTime.xbar + 2*peer->buffertimeMs + (1e3*currSamplesPerBlock/getSampleRate());
                 }
+
+                // throttled network diagnostics log line (only when enabled)
+                logNetworkDiagnosticsIfDue(peer, rtt);
             }
             break;
         }
@@ -4016,6 +4126,9 @@ int32_t SonobusAudioProcessor::handleSinkEvents(const aoo_event ** events, int32
             RemotePeer * peer = findRemotePeer(es, sinkId);
             if (peer) {
                 const ScopedReadLock sl (mCoreLock);
+
+                // blocks lost on our receive stream since the last ping (reported by the remote source)
+                peer->lastLostBlocks = e->lost_blocks;
 
                 double nowtime = Time::getMillisecondCounterHiRes();
 
@@ -6598,6 +6711,9 @@ void SonobusAudioProcessor::parameterChanged (const String &parameterID, float n
     }
     else if (parameterID == paramSyncMetToFilePlayback) {
         mSyncMetStartToPlayback = newValue > 0;
+    }
+    else if (parameterID == paramLogNetworkDiagnostics) {
+        mLogNetworkDiagnostics = newValue > 0;
     }
     else if (parameterID == paramSendChannels) {
         mSendChannels = (int) newValue;
