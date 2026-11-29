@@ -1147,12 +1147,15 @@ bool SonobusAudioProcessor::connectToServer(const String & host, int port, const
     mCurrentUsername = username;
 
     // track current connection info for session state persistence (group name/password filled in on join)
-    mCurrentConnectionInfo = AooServerConnectionInfo();
-    mCurrentConnectionInfo.serverHost = host;
-    mCurrentConnectionInfo.serverPort = port;
-    mCurrentConnectionInfo.userName = username;
-    mCurrentConnectionInfo.userPassword = passwd;
-    mCurrentConnectionInfo.timestamp = Time::getCurrentTime().toMilliseconds();
+    {
+        const ScopedLock sl (mConnectionInfoLock);
+        mCurrentConnectionInfo = AooServerConnectionInfo();
+        mCurrentConnectionInfo.serverHost = host;
+        mCurrentConnectionInfo.serverPort = port;
+        mCurrentConnectionInfo.userName = username;
+        mCurrentConnectionInfo.userPassword = passwd;
+        mCurrentConnectionInfo.timestamp = Time::getCurrentTime().toMilliseconds();
+    }
 
     int32_t retval = mAooClient->connect(host.toRawUTF8(), port, username.toRawUTF8(), passwd.toRawUTF8());
     
@@ -1299,10 +1302,13 @@ bool SonobusAudioProcessor::joinServerGroup(const String & group, const String &
     if (!mAooClient) return false;
 
     // track current group info for session state persistence
-    mCurrentConnectionInfo.groupName = group;
-    mCurrentConnectionInfo.groupPassword = groupsecret;
-    mCurrentConnectionInfo.groupIsPublic = isPublic;
-    mCurrentConnectionInfo.timestamp = Time::getCurrentTime().toMilliseconds();
+    {
+        const ScopedLock sl (mConnectionInfoLock);
+        mCurrentConnectionInfo.groupName = group;
+        mCurrentConnectionInfo.groupPassword = groupsecret;
+        mCurrentConnectionInfo.groupIsPublic = isPublic;
+        mCurrentConnectionInfo.timestamp = Time::getCurrentTime().toMilliseconds();
+    }
 
     int32_t retval = mAooClient->group_join(group.toRawUTF8(), groupsecret.toRawUTF8(), isPublic);
     
@@ -4587,13 +4593,16 @@ int SonobusAudioProcessor::connectRemotePeer(const String & host, int port, cons
     EndpointState * endpoint = findOrAddEndpoint(host, port);
 
     // track current connection info for session state persistence (direct connection, no server)
-    mCurrentConnectionInfo = AooServerConnectionInfo();
-    mCurrentConnectionInfo.directPeerHost = host;
-    mCurrentConnectionInfo.directPeerPort = port;
-    mCurrentConnectionInfo.isDirectConnection = true;
-    mCurrentConnectionInfo.userName = username;
-    mCurrentConnectionInfo.groupName = groupname;
-    mCurrentConnectionInfo.timestamp = Time::getCurrentTime().toMilliseconds();
+    {
+        const ScopedLock sl (mConnectionInfoLock);
+        mCurrentConnectionInfo = AooServerConnectionInfo();
+        mCurrentConnectionInfo.directPeerHost = host;
+        mCurrentConnectionInfo.directPeerPort = port;
+        mCurrentConnectionInfo.isDirectConnection = true;
+        mCurrentConnectionInfo.userName = username;
+        mCurrentConnectionInfo.groupName = groupname;
+        mCurrentConnectionInfo.timestamp = Time::getCurrentTime().toMilliseconds();
+    }
 
     RemotePeer * remote = doAddRemotePeerIfNecessary(endpoint, AOO_ID_NONE, username, groupname); // get new one
 
@@ -8704,7 +8713,11 @@ void SonobusAudioProcessor::getStateInformationWithOptions(MemoryBlock& destData
     extraTree.setProperty(reconnectServerLossKey, mReconnectAfterServerLoss.get(), nullptr);
 
     // persist current connection info (group or direct) so presets can restore the session
-    ValueTree connectionInfoTree = mCurrentConnectionInfo.getValueTree();
+    ValueTree connectionInfoTree;
+    {
+        const ScopedLock sl (mConnectionInfoLock);
+        connectionInfoTree = mCurrentConnectionInfo.getValueTree();
+    }
     connectionInfoTree.setProperty("chgID", "connectionInfo", nullptr);
     extraTree.appendChild(connectionInfoTree, nullptr);
 
@@ -8888,7 +8901,10 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
                     && extraChild.getProperty("chgID", "").toString() == "connectionInfo") {
                     AooServerConnectionInfo info;
                     info.setFromValueTree(extraChild);
-                    mCurrentConnectionInfo = info;
+                    {
+                        const ScopedLock sl (mConnectionInfoLock);
+                        mCurrentConnectionInfo = info;
+                    }
                     loadedConnectionInfo = true;
                     break;
                 }
@@ -8972,7 +8988,11 @@ void SonobusAudioProcessor::setStateInformationWithOptions (const void* data, in
         }
         else if (reconnectFromState && loadedConnectionInfo) {
             // preset load: restore the session connection carried by the preset (group or direct)
-            const auto & info = mCurrentConnectionInfo;
+            AooServerConnectionInfo info;
+            {
+                const ScopedLock sl (mConnectionInfoLock);
+                info = mCurrentConnectionInfo;
+            }
             bool hasGroupConnection = info.serverHost.isNotEmpty() && info.groupName.isNotEmpty() && info.userName.isNotEmpty();
             bool hasDirectConnection = info.directPeerHost.isNotEmpty() && info.directPeerPort > 0;
             if ((hasGroupConnection || hasDirectConnection) && !isConnectedToServer()) {
@@ -9035,7 +9055,10 @@ bool SonobusAudioProcessor::reconnectWithConnectionInfo(const AooServerConnectio
     if (info.directPeerHost.isNotEmpty() && info.directPeerPort > 0) {
         // direct connection, no server involved
         DBG("Reconnecting directly to peer: " << info.directPeerHost << ":" << info.directPeerPort);
-        mCurrentConnectionInfo = info;
+        {
+            const ScopedLock sl (mConnectionInfoLock);
+            mCurrentConnectionInfo = info;
+        }
         return connectRemotePeer(info.directPeerHost, info.directPeerPort, info.userName, info.groupName) != 0;
     }
 
