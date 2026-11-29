@@ -48,8 +48,12 @@ struct AooServerConnectionInfo
     String groupPassword;
     bool   groupIsPublic = false;
     String serverHost;
-    int    serverPort;
-    
+    int    serverPort = 0;
+
+    // direct peer connection info (no server involved); backward compatible with old files
+    String directPeerHost;
+    int    directPeerPort = 0;
+
     int64 timestamp; // milliseconds since 1970
 };
 
@@ -98,6 +102,8 @@ inline bool operator==(const AooServerConnectionInfo& lhs, const AooServerConnec
              && lhs.groupPassword == rhs.groupPassword
              && lhs.serverHost == rhs.serverHost
              && lhs.serverPort == rhs.serverPort
+             && lhs.directPeerHost == rhs.directPeerHost
+             && lhs.directPeerPort == rhs.directPeerPort
              );
 }
 
@@ -317,6 +323,10 @@ public:
 
     bool setCurrentUsername(const String & name);
     String getCurrentUsername() const { return mCurrentUsername; }
+
+    // current connection info (last group or direct connection made), used to persist session state in presets
+    void setCurrentConnectionInfo(const AooServerConnectionInfo & info) { mCurrentConnectionInfo = info; }
+    AooServerConnectionInfo getCurrentConnectionInfo() const { return mCurrentConnectionInfo; }
 
     // peer stuff
     
@@ -938,8 +948,10 @@ private:
     void sendReqLatInfoToAll();
 
     void moveOldMisplacedFiles();
-    
+
     bool reconnectToMostRecent();
+    // reconnect using the given connection info (group or direct); used by reconnectToMostRecent() and preset state restore
+    bool reconnectWithConnectionInfo(const AooServerConnectionInfo & info);
 
     
     ListenerList<ClientListener> clientListeners;
@@ -1126,6 +1138,9 @@ private:
     AooServerConnectionInfo mPendingReconnectInfo;
     bool mPendingReconnect = false;
     bool mRecoveringFromServerLoss = false;
+
+    // last connection info (group or direct) made by the user; persisted into state for presets
+    AooServerConnectionInfo mCurrentConnectionInfo;
     
     class ServerReconnectTimer : public Timer
     {
