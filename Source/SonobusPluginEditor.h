@@ -176,6 +176,15 @@ public:
     bool loadSettingsFromFile(const File & file);
     bool saveSettingsToFile(const File & file);
 
+    // Presets menu (stored under <support dir>/Presets)
+    File getPresetDir() const;
+    Array<File> getPresetFiles() const;
+    void applyPreset(const File & file);
+    void saveCurrentAsPreset();
+    void importPresetFromFile();
+    void revealPresetFolder();
+    String sanitizePresetName(const String & name) const;
+
     bool setupLocalisation(const String & overrideLang = {});
 
 private:
@@ -574,6 +583,10 @@ private:
     void populateRecentSetupsMenu(PopupMenu & popup);
     void addToRecentsSetups(const File & file);
 
+    void buildPresetsMenu(PopupMenu & popup);
+    void confirmOverwritePresetAndSave(const File & targetFile);
+    void confirmOverwritePresetAndSaveFrom(const File & srcFile, const File & targetFile);
+
     SonobusCommandManager commandManager { *this };
 
     
@@ -726,7 +739,11 @@ private:
     bool iaaConnected = false;
 
     File mSettingsFolder;
-    
+
+    // name of the preset currently applied via the Presets menu
+    // (file name without extension; empty = none / no checkmark)
+    String mCurrentPresetName;
+
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SonobusAudioProcessorEditor)
 };
