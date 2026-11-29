@@ -4579,6 +4579,7 @@ int SonobusAudioProcessor::connectRemotePeer(const String & host, int port, cons
     mCurrentConnectionInfo = AooServerConnectionInfo();
     mCurrentConnectionInfo.directPeerHost = host;
     mCurrentConnectionInfo.directPeerPort = port;
+    mCurrentConnectionInfo.isDirectConnection = true;
     mCurrentConnectionInfo.userName = username;
     mCurrentConnectionInfo.groupName = groupname;
     mCurrentConnectionInfo.timestamp = Time::getCurrentTime().toMilliseconds();
