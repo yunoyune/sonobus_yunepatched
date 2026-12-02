@@ -78,6 +78,16 @@ public:
     std::function<bool(const String &)> setupLocalisation; // = []() { return 0; };
     std::function<void()> saveSettingsIfNeeded; // = []() { return 0; };
 
+    // Standalone-only application settings (persisted by the standalone app
+    // into %APPDATA%\SonoBus\SonoBus.settings via saveSettingsIfNeeded).
+    // Null accessors (plugin mode) mean the corresponding UI items are hidden.
+    std::function<bool()> getCloseToTrayEnabled; // = []() { return false; };
+    std::function<void(bool)> setCloseToTrayEnabled; // = [](bool) {};
+    std::function<bool()> getAutostartAtLogin; // = []() { return false; };
+    std::function<void(bool)> setAutostartAtLogin; // = [](bool) {};
+    std::function<String()> getStartupPresetName; // = []() { return String(); };
+    std::function<void(const String &)> setStartupPresetName; // = [](const String &) {};
+
 
 protected:
 
@@ -150,6 +160,12 @@ protected:
     std::unique_ptr<Label> mOptionsLanguageLabel;
     std::unique_ptr<ToggleButton> mOptionsUnivFontButton;
 
+    // standalone-only app settings
+    std::unique_ptr<ToggleButton> mOptionsCloseToTrayButton;
+    std::unique_ptr<ToggleButton> mOptionsAutostartButton;
+    std::unique_ptr<SonoChoiceButton> mOptionsStartupPresetChoice;
+    std::unique_ptr<Label> mOptionsStartupPresetLabel;
+
 
     std::unique_ptr<Label> mOptionsRecFilesStaticLabel;
     std::unique_ptr<ToggleButton> mOptionsRecMixButton;
@@ -183,6 +199,9 @@ protected:
     FlexBox optionsDisableShortcutsBox;
     FlexBox optionsDefaultLevelBox;
     FlexBox optionsLanguageBox;
+    FlexBox optionsCloseToTrayBox;
+    FlexBox optionsAutostartBox;
+    FlexBox optionsStartupPresetBox;
     FlexBox optionsAllowBluetoothBox;
     FlexBox optionsAutoDropThreshBox;
     FlexBox optionsPluginDefaultBox;

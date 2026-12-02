@@ -2805,19 +2805,9 @@ File SonobusAudioProcessorEditor::getPresetDir() const
 
 Array<File> SonobusAudioProcessorEditor::getPresetFiles() const
 {
-    Array<File> retval;
-    auto dir = getPresetDir();
-    if (!dir.exists() || !dir.isDirectory()) {
-        return retval;
-    }
-    // sorted by name so the menu list is stable across openings
-    for (auto entry : RangedDirectoryIterator(dir, false, "*.sonobus", false)) {
-        if (!entry.isDirectory()) {
-            retval.add(entry.getFile());
-        }
-    }
-    retval.sort();
-    return retval;
+    // shared listing logic lives on the processor so the standalone
+    // startup-preset code can use the same data source
+    return processor.listPresetFiles();
 }
 
 String SonobusAudioProcessorEditor::sanitizePresetName(const String & name) const
@@ -3666,6 +3656,12 @@ void SonobusAudioProcessorEditor::showSettings(bool flag)
             mOptionsView->setupLocalisation = [this](const String & lang) {  return setupLocalisation(lang);  };
             mOptionsView->saveSettingsIfNeeded = [this]() {  if (saveSettingsIfNeeded) saveSettingsIfNeeded();  };
             mOptionsView->updateKeybindings = [this]() {  updateUseKeybindings();  };
+            mOptionsView->getCloseToTrayEnabled = getCloseToTrayEnabled;
+            mOptionsView->setCloseToTrayEnabled = setCloseToTrayEnabled;
+            mOptionsView->getAutostartAtLogin = getAutostartAtLogin;
+            mOptionsView->setAutostartAtLogin = setAutostartAtLogin;
+            mOptionsView->getStartupPresetName = getStartupPresetName;
+            mOptionsView->setStartupPresetName = setStartupPresetName;
 
             mOptionsView->addComponentListener(this);
             firsttime = true;

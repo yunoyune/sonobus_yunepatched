@@ -9057,6 +9057,23 @@ void SonobusAudioProcessor::resetDefaultPluginSettings()
     defFile.deleteFile();
 }
 
+Array<File> SonobusAudioProcessor::listPresetFiles() const
+{
+    Array<File> retval;
+    auto dir = getSupportDir().getChildFile("Presets");
+    if (!dir.exists() || !dir.isDirectory()) {
+        return retval;
+    }
+    // sorted by name so menu lists are stable across openings
+    for (auto entry : RangedDirectoryIterator(dir, false, "*.sonobus", false)) {
+        if (!entry.isDirectory()) {
+            retval.add(entry.getFile());
+        }
+    }
+    retval.sort();
+    return retval;
+}
+
 
 void SonobusAudioProcessor::ServerReconnectTimer::timerCallback()
 {
