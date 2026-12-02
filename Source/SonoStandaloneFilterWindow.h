@@ -989,6 +989,12 @@ public:
     {
         pluginHolder->savePluginState();
 
+        if (closeToTrayEnabled) {
+            // hide to tray instead of quitting; audio keeps running
+            setVisible(false);
+            return;
+        }
+
         JUCEApplicationBase::getInstance()->systemRequestedQuit();
     }
 
@@ -1004,6 +1010,96 @@ public:
 
         m.showMenuAsync (PopupMenu::Options(),
                          ModalCallbackFunction::forComponent (menuCallback, this));
+    }
+
+    //==============================================================================
+    // Minimize-to-tray support (desktop only). When enabled, closing the
+    // window hides it and a tray icon provides Show/Quit actions.
+
+    void setCloseToTrayEnabled (bool flag)
+    {
+        closeToTrayEnabled = flag;
+        updateTrayIcon();
+    }
+
+    bool isCloseToTrayEnabled() const { return closeToTrayEnabled; }
+
+#if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+    class SonoTrayIconComponent : public SystemTrayIconComponent
+    {
+    public:
+        SonoTrayIconComponent (StandaloneFilterWindow& owner_) : owner (owner_) {}
+
+        void mouseDown (const MouseEvent& e) override
+        {
+            // right click opens the tray menu
+            if (e.mods.isRightButtonDown() || ModifierKeys::getCurrentModifiers().isRightButtonDown()) {
+                showTrayMenu();
+            }
+            else {
+                owner.showMainWindowFromTray();
+            }
+        }
+
+        void showTrayMenu()
+        {
+            PopupMenu m;
+            m.addItem (1, TRANS("Show Main Window"));
+            m.addSeparator();
+            m.addItem (2, TRANS("Quit"));
+
+            m.showMenuAsync (PopupMenu::Options(),
+                             ModalCallbackFunction::forComponent (trayMenuCallback, this));
+        }
+
+        static void trayMenuCallback (int result, SonoTrayIconComponent* tray)
+        {
+            if (tray != nullptr && result != 0) {
+                switch (result) {
+                    case 1: tray->owner.showMainWindowFromTray(); break;
+                    case 2: tray->owner.quitFromTray(); break;
+                    default: break;
+                }
+            }
+        }
+
+    private:
+        StandaloneFilterWindow& owner;
+    };
+#endif
+
+    void updateTrayIcon()
+    {
+#if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+        bool wantTray = closeToTrayEnabled;
+        if (wantTray && trayIcon == nullptr) {
+            auto icon = ImageCache::getFromMemory (BinaryData::sonobus_logo_96_png,
+                                                   BinaryData::sonobus_logo_96_pngSize);
+            trayIcon = std::make_unique<SonoTrayIconComponent>(*this);
+            trayIcon->setIconImage (icon, icon);
+            trayIcon->setIconTooltip (JucePlugin_Name);
+        }
+        else if (!wantTray && trayIcon != nullptr) {
+            trayIcon = nullptr;
+        }
+#else
+        closeToTrayEnabled = false; // tray not supported on this platform
+#endif
+    }
+
+    void showMainWindowFromTray()
+    {
+        setVisible (true);
+        toFront (true);
+    }
+
+    // true exit from the tray menu, bypassing the close-to-tray behavior
+    void quitFromTray()
+    {
+        closeToTrayEnabled = false;
+        trayIcon = nullptr;
+        pluginHolder->savePluginState();
+        JUCEApplicationBase::getInstance()->quit();
     }
 
     void handleMenuResult (int result)
@@ -1248,6 +1344,12 @@ private:
 
     //==============================================================================
     TextButton optionsButton;
+
+    // minimize-to-tray state (standalone close behavior)
+    bool closeToTrayEnabled = false;
+#if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+    std::unique_ptr<SonoTrayIconComponent> trayIcon;
+#endif
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StandaloneFilterWindow)
 };
