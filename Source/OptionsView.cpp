@@ -186,6 +186,34 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
     mOptionsUnivFontButton->addListener(this);
 
 
+    // standalone-only application settings (tray / autostart / startup preset)
+#if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+    if (JUCEApplicationBase::isStandaloneApp()) {
+        mOptionsCloseToTrayButton = std::make_unique<ToggleButton>(TRANS("Minimize to System Tray on Close"));
+        mOptionsCloseToTrayButton->setTooltip(TRANS("When enabled, closing the window will keep SonoBus running in the system tray instead of quitting."));
+        mOptionsCloseToTrayButton->addListener(this);
+    }
+#endif
+
+#if JUCE_WINDOWS
+    if (JUCEApplicationBase::isStandaloneApp()) {
+        mOptionsAutostartButton = std::make_unique<ToggleButton>(TRANS("Launch at System Startup"));
+        mOptionsAutostartButton->setTooltip(TRANS("When enabled, SonoBus will be started automatically when you log in to Windows."));
+        mOptionsAutostartButton->addListener(this);
+    }
+#endif
+
+    if (JUCEApplicationBase::isStandaloneApp()) {
+        mOptionsStartupPresetChoice = std::make_unique<SonoChoiceButton>();
+        mOptionsStartupPresetChoice->setTitle(TRANS("Startup Preset"));
+        mOptionsStartupPresetChoice->addChoiceListener(this);
+
+        mOptionsStartupPresetLabel = std::make_unique<Label>("", TRANS("Startup Preset:"));
+        configLabel(mOptionsStartupPresetLabel.get(), false);
+        mOptionsStartupPresetLabel->setJustificationType(Justification::centredRight);
+    }
+
+
     //mOptionsHearLatencyButton = std::make_unique<ToggleButton>(TRANS("Make Latency Test Audible"));
     //mOptionsHearLatencyButton->addListener(this);
     //mHearLatencyTestAttachment = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (p.getValueTreeState(), SonobusAudioProcessor::paramHearLatencyTest, *mOptionsHearLatencyButton);
@@ -393,6 +421,16 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
         mOptionsComponent->addAndMakeVisible(mOptionsShouldCheckForUpdateButton.get());
         if (mOptionsAllowBluetoothInput) {
             mOptionsComponent->addAndMakeVisible(mOptionsAllowBluetoothInput.get());
+        }
+        if (mOptionsCloseToTrayButton) {
+            mOptionsComponent->addAndMakeVisible(mOptionsCloseToTrayButton.get());
+        }
+        if (mOptionsAutostartButton) {
+            mOptionsComponent->addAndMakeVisible(mOptionsAutostartButton.get());
+        }
+        if (mOptionsStartupPresetChoice) {
+            mOptionsComponent->addAndMakeVisible(mOptionsStartupPresetChoice.get());
+            mOptionsComponent->addAndMakeVisible(mOptionsStartupPresetLabel.get());
         }
     }
     mOptionsComponent->addAndMakeVisible(mOptionsSliderSnapToMouseButton.get());
@@ -638,6 +676,34 @@ void OptionsView::updateState(bool ignorecheck)
 
     mOptionsUnivFontButton->setToggleState(processor.getUseUniversalFont(), dontSendNotification);
 
+    // standalone app settings
+    if (mOptionsCloseToTrayButton && getCloseToTrayEnabled) {
+        mOptionsCloseToTrayButton->setToggleState(getCloseToTrayEnabled(), dontSendNotification);
+    }
+    if (mOptionsAutostartButton && getAutostartAtLogin) {
+        mOptionsAutostartButton->setToggleState(getAutostartAtLogin(), dontSendNotification);
+    }
+    if (mOptionsStartupPresetChoice) {
+        // refresh the preset list each time state updates, same data source
+        // as the editor Presets menu
+        mOptionsStartupPresetChoice->clearItems();
+        mOptionsStartupPresetChoice->addItem(TRANS("None"), 0);
+        int presel = 0;
+        String curpreset;
+        if (getStartupPresetName) {
+            curpreset = getStartupPresetName();
+        }
+        auto presets = processor.listPresetFiles();
+        for (int i = 0; i < presets.size(); ++i) {
+            auto name = presets.getReference(i).getFileNameWithoutExtension();
+            mOptionsStartupPresetChoice->addItem(name, i + 1);
+            if (name == curpreset) {
+                presel = i + 1;
+            }
+        }
+        mOptionsStartupPresetChoice->setSelectedId(presel, dontSendNotification);
+    }
+
     mOptionsSliderSnapToMouseButton->setToggleState(processor.getSlidersSnapToMousePosition(), dontSendNotification);
     mOptionsDisableShortcutButton->setToggleState(processor.getDisableKeyboardShortcuts(), dontSendNotification);
 
@@ -803,6 +869,27 @@ void OptionsView::updateLayout()
         optionsAllowBluetoothBox.items.add(FlexItem(180, minpassheight, *mOptionsAllowBluetoothInput).withMargin(0).withFlex(1));
     }
 
+    optionsCloseToTrayBox.items.clear();
+    optionsCloseToTrayBox.flexDirection = FlexBox::Direction::row;
+    if (mOptionsCloseToTrayButton) {
+        optionsCloseToTrayBox.items.add(FlexItem(10, 12).withFlex(0));
+        optionsCloseToTrayBox.items.add(FlexItem(180, minpassheight, *mOptionsCloseToTrayButton).withMargin(0).withFlex(1));
+    }
+
+    optionsAutostartBox.items.clear();
+    optionsAutostartBox.flexDirection = FlexBox::Direction::row;
+    if (mOptionsAutostartButton) {
+        optionsAutostartBox.items.add(FlexItem(10, 12).withFlex(0));
+        optionsAutostartBox.items.add(FlexItem(180, minpassheight, *mOptionsAutostartButton).withMargin(0).withFlex(1));
+    }
+
+    optionsStartupPresetBox.items.clear();
+    optionsStartupPresetBox.flexDirection = FlexBox::Direction::row;
+    if (mOptionsStartupPresetChoice) {
+        optionsStartupPresetBox.items.add(FlexItem(115, minitemheight, *mOptionsStartupPresetLabel).withMargin(0).withFlex(0));
+        optionsStartupPresetBox.items.add(FlexItem(80, minitemheight, *mOptionsStartupPresetChoice).withMargin(0).withFlex(1));
+    }
+
     optionsPluginDefaultBox.items.clear();
     optionsPluginDefaultBox.flexDirection = FlexBox::Direction::row;
     optionsPluginDefaultBox.items.add(FlexItem(10, 12).withFlex(0));
@@ -838,6 +925,15 @@ void OptionsView::updateLayout()
             optionsBox.items.add(FlexItem(100, minpassheight, optionsAllowBluetoothBox).withMargin(2).withFlex(0));
         }
         optionsBox.items.add(FlexItem(100, minpassheight, optionsCheckForUpdateBox).withMargin(2).withFlex(0));
+        if (mOptionsCloseToTrayButton) {
+            optionsBox.items.add(FlexItem(100, minpassheight, optionsCloseToTrayBox).withMargin(2).withFlex(0));
+        }
+        if (mOptionsAutostartButton) {
+            optionsBox.items.add(FlexItem(100, minpassheight, optionsAutostartBox).withMargin(2).withFlex(0));
+        }
+        if (mOptionsStartupPresetChoice) {
+            optionsBox.items.add(FlexItem(100, minitemheight, optionsStartupPresetBox).withMargin(2).withFlex(0));
+        }
     }
     optionsBox.items.add(FlexItem(100, minpassheight, optionsDisableShortcutsBox).withMargin(2).withFlex(0));
     optionsBox.items.add(FlexItem(100, minpassheight, optionsDynResampleBox).withMargin(2).withFlex(0));
@@ -1175,6 +1271,22 @@ void OptionsView::buttonClicked (Button* buttonThatWasClicked)
         processor.resetDefaultPluginSettings();
     }
 
+    else if (buttonThatWasClicked == mOptionsCloseToTrayButton.get()) {
+        if (setCloseToTrayEnabled) {
+            setCloseToTrayEnabled(mOptionsCloseToTrayButton->getToggleState());
+        }
+        if (saveSettingsIfNeeded) {
+            saveSettingsIfNeeded();
+        }
+    }
+    else if (buttonThatWasClicked == mOptionsAutostartButton.get()) {
+        if (setAutostartAtLogin) {
+            setAutostartAtLogin(mOptionsAutostartButton->getToggleState());
+        }
+        if (saveSettingsIfNeeded) {
+            saveSettingsIfNeeded();
+        }
+    }
     else if (buttonThatWasClicked == mOptionsUnivFontButton.get()) {
         bool newval = mOptionsUnivFontButton->getToggleState();
         String message;
@@ -1231,6 +1343,23 @@ void OptionsView::choiceButtonSelected(SonoChoiceButton *comp, int index, int id
     }
     else if (comp == mRecBitsChoice.get()) {
         processor.setDefaultRecordingBitsPerSample(ident);
+    }
+    else if (comp == mOptionsStartupPresetChoice.get()) {
+        // ident 0 = None (empty name), otherwise index+1 into the sorted
+        // preset list (same data source as the Presets menu)
+        String presetname;
+        if (ident > 0) {
+            auto presets = processor.listPresetFiles();
+            if (ident - 1 < presets.size()) {
+                presetname = presets.getReference(ident - 1).getFileNameWithoutExtension();
+            }
+        }
+        if (setStartupPresetName) {
+            setStartupPresetName(presetname);
+        }
+        if (saveSettingsIfNeeded) {
+            saveSettingsIfNeeded();
+        }
     }
     else if (comp == mOptionsLanguageChoice.get()) {
         String code = codes[ident];

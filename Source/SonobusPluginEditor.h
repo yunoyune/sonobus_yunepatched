@@ -163,6 +163,16 @@ public:
 
     std::function<void()> saveSettingsIfNeeded; // = []() { return 0; };
 
+    // Standalone-only application settings accessors. The standalone app
+    // wires these to %APPDATA%\SonoBus\SonoBus.settings (appProperties);
+    // left null in plugin mode, which hides the corresponding Options items.
+    std::function<bool()> getCloseToTrayEnabled;
+    std::function<void(bool)> setCloseToTrayEnabled;
+    std::function<bool()> getAutostartAtLogin;
+    std::function<void(bool)> setAutostartAtLogin;
+    std::function<String()> getStartupPresetName;
+    std::function<void(const String &)> setStartupPresetName;
+
     void handleURL(const String & urlstr);
     
 

@@ -847,6 +847,11 @@ public:
     // settings and is not overridden by plugin/preset state
     bool isRunningStandalone() const { return mIsStandaloneApp; }
 
+    // shared preset file listing (used by the editor Presets menu, the
+    // standalone Options startup-preset dropdown, and the app-level
+    // startup preset load). Lists <support dir>/Presets/*.sonobus, sorted by name.
+    juce::Array<juce::File> listPresetFiles() const;
+
     void setUseUniversalFont(bool flag) { mUseUniversalFont = flag; }
     bool getUseUniversalFont() const { return mUseUniversalFont; }
 
