@@ -432,6 +432,59 @@ public:
     }
 
     //==============================================================================
+    // Global application settings persisted in %APPDATA%\SonoBus\SonoBus.settings
+    static constexpr const char * closeToTrayKey = "closeToTray";
+    static constexpr const char * autostartAtLoginKey = "autostartAtLogin";
+    static constexpr const char * autostartPresetNameKey = "autostartPresetName";
+#if JUCE_WINDOWS
+    static constexpr const char * autostartRegValueName = "SonoBus";
+    static constexpr const char * autostartRegKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#endif
+
+    bool getCloseToTraySetting()
+    {
+        if (auto * props = appProperties.getUserSettings()) {
+            return props->getBoolValue(closeToTrayKey, false);
+        }
+        return false;
+    }
+
+    String getStartupPresetNameSetting()
+    {
+        if (auto * props = appProperties.getUserSettings()) {
+            return props->getValue(autostartPresetNameKey, "");
+        }
+        return {};
+    }
+
+#if JUCE_WINDOWS
+    // The registry Run entry stores just the quoted executable path. The
+    // settings file stays the single source of truth for the startup preset,
+    // so changing the preset later doesn't require touching the registry.
+    String getAutostartRegCommand() const
+    {
+        auto exe = File::getSpecialLocation(File::currentExecutableFile).getFullPathName();
+        return "\"" + exe + "\"";
+    }
+#endif
+
+    void applyAutostartRegistry(bool enable)
+    {
+#if JUCE_WINDOWS
+        auto valuePath = String(autostartRegKey) + "\\" + autostartRegValueName;
+        if (enable) {
+            // write the current exe path each time the toggle is turned on;
+            // if the app is reinstalled elsewhere, re-toggling fixes it
+            WindowsRegistry::setValue(valuePath, getAutostartRegCommand());
+        }
+        else {
+            WindowsRegistry::deleteValue(valuePath);
+        }
+#else
+        ignoreUnused(enable);
+#endif
+    }
+
     void initialise (const String&) override
     {
 
@@ -445,6 +498,10 @@ public:
 
         if (!doHeadless) {
             mainWindow.reset (createWindow());
+
+            // tray-on-close is a window-level behavior driven by the
+            // persisted application setting
+            mainWindow->setCloseToTrayEnabled(getCloseToTraySetting());
 
 #if JUCE_STANDALONE_FILTER_WINDOW_USE_KIOSK_MODE
             Desktop::getInstance().setKioskModeComponent (mainWindow.get(), false);
@@ -477,23 +534,36 @@ public:
                             appProperties.saveIfNeeded();
                         };
 
-                        // apply command line connection stuff
+                        // standalone tray/autostart settings, persisted in the
+                        // same application settings file as the language choice
+                        sonoeditor->getCloseToTrayEnabled = [this]() { return getCloseToTraySetting(); };
+                        sonoeditor->setCloseToTrayEnabled = [this](bool flag) {
+                            if (auto * props = appProperties.getUserSettings()) {
+                                props->setValue(closeToTrayKey, flag);
+                            }
+                            mainWindow->setCloseToTrayEnabled(flag);
+                        };
+                        sonoeditor->getAutostartAtLogin = [this]() {
+                            if (auto * props = appProperties.getUserSettings()) {
+                                return props->getBoolValue(autostartAtLoginKey, false);
+                            }
+                            return false;
+                        };
+                        sonoeditor->setAutostartAtLogin = [this](bool flag) {
+                            if (auto * props = appProperties.getUserSettings()) {
+                                props->setValue(autostartAtLoginKey, flag);
+                            }
+                            applyAutostartRegistry(flag);
+                        };
+                        sonoeditor->getStartupPresetName = [this]() { return getStartupPresetNameSetting(); };
+                        sonoeditor->setStartupPresetName = [this](const String & name) {
+                            if (auto * props = appProperties.getUserSettings()) {
+                                props->setValue(autostartPresetNameKey, name);
+                            }
+                        };
 
-                        if (doInitialConnect) {
-                            DBG("CONNECTING INITIAL");
-                            sonoeditor->connectWithInfo(cmdlineConnInfo, false, false);
-                        } else if (copyInfo) {
-                            // only copy info
-                            DBG("COPYING INITIAL");
-                            sonoeditor->connectWithInfo(cmdlineConnInfo, false, true);
-                        }
-                        else if (cmdlineArgUrl.isNotEmpty()) {
-#if JUCE_LINUX
-                            // Linux only, as this is handled through other means on other platforms
-                            // handle the last arg as a connect URL
-                            sonoeditor->handleURL(cmdlineArgUrl);
-#endif
-                        }
+                        // apply command line stuff: an explicit --load-setup
+                        // always wins over the configured startup preset
 
                         if (loadSetupFilename.isNotEmpty()) {
                             File setupfile = File::getCurrentWorkingDirectory().getChildFile(loadSetupFilename);
@@ -511,6 +581,39 @@ public:
                             else {
                                 std::cerr << "Settings file does not exist: " << loadSetupFilename << std::endl;
                             }
+                        }
+                        else {
+                            // no explicit --load-setup on the command line: if a
+                            // startup preset is configured (and exists), load it.
+                            // This happens at every standalone startup, not just
+                            // autostart launches. Missing file: silently skip.
+                            auto presetname = getStartupPresetNameSetting();
+                            if (presetname.isNotEmpty()) {
+                                for (auto & file : sonoproc->listPresetFiles()) {
+                                    if (file.getFileNameWithoutExtension() == presetname) {
+                                        DBG("Loading startup preset: " << presetname);
+                                        Thread::sleep(200); // just in case
+                                        sonoeditor->loadSettingsFromFile(file);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (doInitialConnect) {
+                            DBG("CONNECTING INITIAL");
+                            sonoeditor->connectWithInfo(cmdlineConnInfo, false, false);
+                        } else if (copyInfo) {
+                            // only copy info
+                            DBG("COPYING INITIAL");
+                            sonoeditor->connectWithInfo(cmdlineConnInfo, false, true);
+                        }
+                        else if (cmdlineArgUrl.isNotEmpty()) {
+#if JUCE_LINUX
+                            // Linux only, as this is handled through other means on other platforms
+                            // handle the last arg as a connect URL
+                            sonoeditor->handleURL(cmdlineArgUrl);
+#endif
                         }
                     }
                 }
