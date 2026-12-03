@@ -1,6 +1,28 @@
 
 # SonoBus
 
+
+
+##What I patched
+
+####1.Preset save and load.
+save preset/group setups. including address, group name, password or ip+port in direct mode. this is helpful when you setup two computer in your own network.
+
+####2.UDP port savedd in appdata/roaming
+
+####3.New Options
+Close button minimized sonobus to sys tray.
+Autorun
+Autoload Preset
+
+####4.Language Globalized
+
+####5.Network Diagnostics.
+
+####6.Some bugs fixed
+
+
+
 SonoBus is an easy to use application for streaming high-quality, low-latency peer-to-peer audio between devices over the internet or a local network.
 
 Simply choose a unique group name (with optional password), and instantly connect multiple people together to make music, remote sessions, podcasts, etc. Easily record the audio from everyone, as well as playback any audio content to the whole group.
