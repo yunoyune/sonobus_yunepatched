@@ -9065,7 +9065,9 @@ Array<File> SonobusAudioProcessor::listPresetFiles() const
         return retval;
     }
     // sorted by name so menu lists are stable across openings
-    for (auto entry : RangedDirectoryIterator(dir, false, "*.sonobus", false)) {
+    // 4th arg is the File::findFiles/findDirectories bitmask, NOT a bool:
+    // passing 0/false matches nothing.
+    for (auto entry : RangedDirectoryIterator(dir, false, "*.sonobus", File::findFiles)) {
         if (!entry.isDirectory()) {
             retval.add(entry.getFile());
         }
