@@ -3,23 +3,23 @@
 
 
 
-##What I patched
+## What I patched
 
-####1.Preset save and load.
+#### 1.Preset save and load.
 save preset/group setups. including address, group name, password or ip+port in direct mode. this is helpful when you setup two computer in your own network.
 
-####2.UDP port savedd in appdata/roaming
+#### 2.UDP port savedd in appdata/roaming
 
-####3.New Options
+#### 3.New Options
 Close button minimized sonobus to sys tray.
 Autorun
 Autoload Preset
 
-####4.Language Globalized
+#### 4.Language Globalized
 
-####5.Network Diagnostics.
+#### 5.Network Diagnostics.
 
-####6.Some bugs fixed
+#### 6.Some bugs fixed
 
 
 
