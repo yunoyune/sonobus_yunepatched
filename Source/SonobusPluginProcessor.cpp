@@ -3632,6 +3632,14 @@ void SonobusAudioProcessor::DropAttributionTimer::timerCallback()
         // device changed or counter reset: re-baseline
         processor.mLastDeviceXrunCount = xruns;
     }
+    else if (processor.mDeviceXrunSeen.load(std::memory_order_acquire)) {
+        // clear the pending xrun delta once the drop-attribution correlation
+        // window has passed, so stale deltas don't attach to later events
+        const double nowtime = Time::getMillisecondCounterHiRes();
+        if ((nowtime - processor.mDeviceXrunLastTimeMs) > processor.NETDIAG_XRUN_CORRELATION_MS) {
+            processor.mDeviceXrunDeltaPending.store(0, std::memory_order_relaxed);
+        }
+    }
 }
 
 // Emit a globally-throttled (1/s) DEVICE-XRUN line from the message thread.
@@ -3646,7 +3654,9 @@ void SonobusAudioProcessor::logDeviceXrunAttribution()
     if (lasttime > 0 && (nowtime - lasttime) < NETDIAG_DROP_INTERVAL_MS) return;
     lastXrunLineTime.store(nowtime, std::memory_order_relaxed);
 
-    const int xrunDelta = mDeviceXrunDeltaPending.exchange(0, std::memory_order_relaxed);
+    // read (not consume) the pending delta: the block-lost classifier also
+    // needs it inside its correlation window; the timer clears it later
+    const int xrunDelta = mDeviceXrunDeltaPending.load(std::memory_order_relaxed);
 
     String diag;
     diag << "NETDIAG-DROP"
@@ -3704,7 +3714,7 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
     // --- classification (priority = declaration order; documented in progress file) ---
     // 1. DEVICE-XRUN: a new device xrun was detected within the correlation window
     const bool xrunFresh = mDeviceXrunSeen.load(std::memory_order_acquire) &&
-        (nowtime - mDeviceXrunLastTimeMs) <= NETDIAG_XRUN_CORRELATION_MS;
+        (nowtime - mDeviceXrunLastDetectMs.load(std::memory_order_acquire)) <= NETDIAG_XRUN_CORRELATION_MS;
     // 2. NETWORK-BURST: positive network evidence
     const bool netEvidence = (pingSd > NETDIAG_PING_SD_BURST_MS) || (resentDelta > 0) ||
         (fillFresh && fillAvg > 0.05f && fillSnap >= NETDIAG_FILL_NEAR_EMPTY && fillSnap >= fillAvg * NETDIAG_FILL_COLLAPSE_RATIO);
