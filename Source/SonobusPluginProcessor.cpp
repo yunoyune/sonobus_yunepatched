@@ -3876,13 +3876,20 @@ void SonobusAudioProcessor::openDiagFileLogger()
 
     AudioDeviceManager * adm = getDeviceManagerProvider ? getDeviceManagerProvider() : nullptr;
     if (adm != nullptr) {
-        const ScopedLock deviceLock (adm->getAudioCallbackLock());
-        if (auto * dev = adm->getCurrentAudioDevice()) {
+        // Deliberately do NOT take adm->getAudioCallbackLock() here: the audio
+        // thread holds it for the whole audioCallback() duration, so a message-
+        // thread openDiagFileLogger could stall up to one callback period just
+        // to read the device name. getAudioDeviceSetup() is lock-free by design
+        // (plain copy of the setup struct, mutated only on the message thread),
+        // and getCurrentAudioDevice() is an atomic-ish pointer read. If the
+        // device happens to be swapped mid-read we log "-" rather than block.
+        AudioDeviceManager::AudioDeviceSetup setup;
+        adm->getAudioDeviceSetup(setup);
+        if (setup.sampleRate > 0 || setup.bufferSize > 0) {
             header << newLine
-                   << "     device=" << dev->getName()
-                   << " type=" << dev->getTypeName()
-                   << " samplerate=" << (int) dev->getCurrentSampleRate()
-                   << " buffersize=" << dev->getCurrentBufferSizeSamples()
+                   << "     device=" << (adm->getCurrentAudioDevice() ? adm->getCurrentAudioDevice()->getName() : String("-"))
+                   << " samplerate=" << (int) setup.sampleRate
+                   << " buffersize=" << setup.bufferSize
                    << " xruns=" << adm->getXRunCount();
         }
     }
