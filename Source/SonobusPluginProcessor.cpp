@@ -865,8 +865,16 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     }
     
     loadGlobalState();
-    
+
     moveOldMisplacedFiles();
+
+    // If the Log Network Diagnostics toggle was persisted on, start a file
+    // logging session right away (standalone only; the state restore also
+    // fires parameterChanged, but that may run before the device manager
+    // provider is injected - a later toggle re-opens cleanly either way).
+    if (mLogNetworkDiagnostics.get()) {
+        openDiagFileLogger();
+    }
 
     mFreshInit = true;
 }
@@ -877,6 +885,8 @@ SonobusAudioProcessor::~SonobusAudioProcessor()
 {
     mTransportSource.setSource(nullptr);
     mTransportSource.removeChangeListener(this);
+
+    closeDiagFileLogger();
 
     cleanupAoo();
 }
@@ -3593,6 +3603,7 @@ void SonobusAudioProcessor::logNetworkDiagnosticsIfDue(RemotePeer * peer, double
     fprintf(stderr, "%s\n", diag.toRawUTF8());
     fflush(stderr);
     Logger::outputDebugString(diag);
+    writeDiagToFile(diag);   // standalone: mirror into the session log file (EventThread)
 }
 
 // ---------------------------------------------------------------------------
@@ -3676,6 +3687,7 @@ void SonobusAudioProcessor::logDeviceXrunAttribution()
     fprintf(stderr, "%s\n", diag.toRawUTF8());
     fflush(stderr);
     Logger::outputDebugString(diag);
+    writeDiagToFile(diag);   // standalone: mirror into the session log file (message thread)
 }
 
 // Classify a drop at the moment the AOO block-lost event arrives (EventThread,
@@ -3772,6 +3784,7 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
     fprintf(stderr, "%s\n", diag.toRawUTF8());
     fflush(stderr);
     Logger::outputDebugString(diag);
+    writeDiagToFile(diag);   // standalone: mirror into the session log file (EventThread)
 }
 
 // Reset per-peer drop attribution accumulators when the Log Network
@@ -3792,6 +3805,127 @@ void SonobusAudioProcessor::resetDropAttributionStats()
     mDeviceXrunLastDetectMs.store(0.0, std::memory_order_relaxed);
     mDeviceXrunSeen.store(false, std::memory_order_relaxed);
     mLastDeviceXrunCount = -1; // re-baseline on the next timer poll
+}
+
+// ---------------------------------------------------------------------------
+// NETDIAG file logging (standalone only, message/Event threads only)
+// ---------------------------------------------------------------------------
+
+// Delete sonobus_diag_*.log files older than kDiagFileCleanupAgeDays in the
+// Logs dir so per-day files do not accumulate forever. Tradeoff: the age is
+// based on the file's last modification time, so an actively-written file is
+// never deleted; debug data older than 7 days is gone.
+static constexpr int kDiagFileCleanupAgeDays = 7;
+static constexpr int64 kDiagFileMaxBytes = 10 * 1024 * 1024; // per-file cap
+
+void SonobusAudioProcessor::cleanupOldDiagFiles()
+{
+    const File logsDir = getSupportDir().getChildFile("Logs");
+    if (!logsDir.isDirectory()) return;
+
+    const Time cutoff = Time::getCurrentTime() - RelativeTime::days((double) kDiagFileCleanupAgeDays);
+    Array<File> files;
+    logsDir.findChildFiles(files, File::findFiles, false, "sonobus_diag_*.log");
+    for (const auto & f : files) {
+        if (f.getLastModificationTime() < cutoff) {
+            f.deleteFile();
+        }
+    }
+}
+
+void SonobusAudioProcessor::openDiagFileLogger()
+{
+    // plugin instances (possibly several per host) never write files: no clean
+    // per-app dir semantics, and N instances multiplexing one file risks
+    // interleaved garbage and unbounded file handles. Standalone only.
+    if (!mIsStandaloneApp) return;
+
+    const ScopedLock sl (mDiagFileLock);
+
+    if (mDiagFileLogger) return; // already open
+
+    mDiagFileFailed = false;
+
+    File logsDir = getSupportDir().getChildFile("Logs");
+    if (logsDir.createDirectory() == Result::ok() && !logsDir.isDirectory()) {
+        // could not create the Logs dir at all
+        mDiagFileFailed = true;
+        return;
+    }
+
+    // bound total disk usage: drop diag files older than a week at every session start
+    cleanupOldDiagFiles();
+
+    const Time now = Time::getCurrentTime();
+    File logfile = logsDir.getChildFile("sonobus_diag_" + now.formatted("%Y%m%d") + ".log");
+
+    auto logger = std::make_unique<FileLogger>(logfile, "SonoBus NETDIAG session", kDiagFileMaxBytes);
+    if (!logger->getLogFile().existsAsFile()) {
+        // file could not be created (permissions, disk full); silently degrade
+        mDiagFileFailed = true;
+        return;
+    }
+
+    mDiagFileLinesWritten = 0;
+    mDiagFileLogger = std::move(logger);
+
+    // --- session header ---
+    String header;
+    header << "==== SESSION START " << now.formatted("%Y-%m-%d %H:%M:%S")
+           << " version=" << JucePlugin_VersionString;
+
+    AudioDeviceManager * adm = getDeviceManagerProvider ? getDeviceManagerProvider() : nullptr;
+    if (adm != nullptr) {
+        // Deliberately do NOT take adm->getAudioCallbackLock() here: the audio
+        // thread holds it for the whole audioCallback() duration, so a message-
+        // thread openDiagFileLogger could stall up to one callback period just
+        // to read the device name. getAudioDeviceSetup() is lock-free by design
+        // (plain copy of the setup struct, mutated only on the message thread),
+        // and getCurrentAudioDevice() is an atomic-ish pointer read. If the
+        // device happens to be swapped mid-read we log "-" rather than block.
+        AudioDeviceManager::AudioDeviceSetup setup;
+        adm->getAudioDeviceSetup(setup);
+        if (setup.sampleRate > 0 || setup.bufferSize > 0) {
+            header << newLine
+                   << "     device=" << (adm->getCurrentAudioDevice() ? adm->getCurrentAudioDevice()->getName() : String("-"))
+                   << " samplerate=" << (int) setup.sampleRate
+                   << " buffersize=" << setup.bufferSize
+                   << " xruns=" << adm->getXRunCount();
+        }
+    }
+    header << newLine
+           << "     default_jitter_buffer_ms=" << (int) (mBufferTime.get() * 1000.0f);
+    mDiagFileLogger->logMessage(header);
+}
+
+void SonobusAudioProcessor::closeDiagFileLogger()
+{
+    const ScopedLock sl (mDiagFileLock);
+
+    if (!mDiagFileLogger) return;
+
+    mDiagFileLogger->logMessage("==== SESSION END " +
+                                Time::getCurrentTime().formatted("%Y-%m-%d %H:%M:%S") +
+                                " lines_written=" + String(mDiagFileLinesWritten));
+    mDiagFileLogger = nullptr;
+}
+
+// One extra destination for the NETDIAG/NETDIAG-DROP lines. Prepends a
+// per-line timestamp (FileLogger does not timestamp individual lines) and
+// no-ops when closed, in plugin mode, or after a previous failure. Never
+// called from the audio thread.
+void SonobusAudioProcessor::writeDiagToFile(const String & diagline)
+{
+    const ScopedLock sl (mDiagFileLock);
+
+    if (!mDiagFileLogger || mDiagFileFailed) return;
+
+    const String stamped = "[" + Time::getCurrentTime().formatted("%H:%M:%S") +
+                           String::formatted(".%03d] ", Time::getCurrentTime().getMilliseconds()) +
+                           diagline;
+
+    mDiagFileLogger->logMessage(stamped);
+    ++mDiagFileLinesWritten;
 }
 
 
@@ -7003,6 +7137,13 @@ void SonobusAudioProcessor::parameterChanged (const String &parameterID, float n
             // reset drop-attribution accumulators so NETDIAG summary deltas
             // and drop counting start fresh from this toggle-on
             resetDropAttributionStats();
+            // start a file logging session (standalone only; also covers the
+            // persisted-ON case, since the standalone wrapper's state restore
+            // fires parameterChanged on the message thread at startup)
+            openDiagFileLogger();
+        }
+        else {
+            closeDiagFileLogger();
         }
     }
     else if (parameterID == paramSendChannels) {
