@@ -865,8 +865,16 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     }
     
     loadGlobalState();
-    
+
     moveOldMisplacedFiles();
+
+    // If the Log Network Diagnostics toggle was persisted on, start a file
+    // logging session right away (standalone only; the state restore also
+    // fires parameterChanged, but that may run before the device manager
+    // provider is injected - a later toggle re-opens cleanly either way).
+    if (mLogNetworkDiagnostics.get()) {
+        openDiagFileLogger();
+    }
 
     mFreshInit = true;
 }
@@ -877,6 +885,8 @@ SonobusAudioProcessor::~SonobusAudioProcessor()
 {
     mTransportSource.setSource(nullptr);
     mTransportSource.removeChangeListener(this);
+
+    closeDiagFileLogger();
 
     cleanupAoo();
 }
@@ -3792,6 +3802,120 @@ void SonobusAudioProcessor::resetDropAttributionStats()
     mDeviceXrunLastDetectMs.store(0.0, std::memory_order_relaxed);
     mDeviceXrunSeen.store(false, std::memory_order_relaxed);
     mLastDeviceXrunCount = -1; // re-baseline on the next timer poll
+}
+
+// ---------------------------------------------------------------------------
+// NETDIAG file logging (standalone only, message/Event threads only)
+// ---------------------------------------------------------------------------
+
+// Delete sonobus_diag_*.log files older than kDiagFileCleanupAgeDays in the
+// Logs dir so per-day files do not accumulate forever. Tradeoff: the age is
+// based on the file's last modification time, so an actively-written file is
+// never deleted; debug data older than 7 days is gone.
+static constexpr int kDiagFileCleanupAgeDays = 7;
+static constexpr int64 kDiagFileMaxBytes = 10 * 1024 * 1024; // per-file cap
+
+void SonobusAudioProcessor::cleanupOldDiagFiles()
+{
+    const File logsDir = getSupportDir().getChildFile("Logs");
+    if (!logsDir.isDirectory()) return;
+
+    const Time cutoff = Time::getCurrentTime() - RelativeTime::days((double) kDiagFileCleanupAgeDays);
+    Array<File> files;
+    logsDir.findChildFiles(files, File::findFiles, false, "sonobus_diag_*.log");
+    for (const auto & f : files) {
+        if (f.getLastModificationTime() < cutoff) {
+            f.deleteFile();
+        }
+    }
+}
+
+void SonobusAudioProcessor::openDiagFileLogger()
+{
+    // plugin instances (possibly several per host) never write files: no clean
+    // per-app dir semantics, and N instances multiplexing one file risks
+    // interleaved garbage and unbounded file handles. Standalone only.
+    if (!mIsStandaloneApp) return;
+
+    const ScopedLock sl (mDiagFileLock);
+
+    if (mDiagFileLogger) return; // already open
+
+    mDiagFileFailed = false;
+
+    File logsDir = getSupportDir().getChildFile("Logs");
+    if (logsDir.createDirectory() == Result::ok() && !logsDir.isDirectory()) {
+        // could not create the Logs dir at all
+        mDiagFileFailed = true;
+        return;
+    }
+
+    // bound total disk usage: drop diag files older than a week at every session start
+    cleanupOldDiagFiles();
+
+    const Time now = Time::getCurrentTime();
+    File logfile = logsDir.getChildFile("sonobus_diag_" + now.formatted("%Y%m%d") + ".log");
+
+    auto logger = std::make_unique<FileLogger>(logfile, "SonoBus NETDIAG session", kDiagFileMaxBytes);
+    if (!logger->getLogFile().existsAsFile()) {
+        // file could not be created (permissions, disk full); silently degrade
+        mDiagFileFailed = true;
+        return;
+    }
+
+    mDiagFileLinesWritten = 0;
+    mDiagFileLogger = std::move(logger);
+
+    // --- session header ---
+    String header;
+    header << "==== SESSION START " << now.formatted("%Y-%m-%d %H:%M:%S")
+           << " version=" << JucePlugin_VersionString;
+
+    AudioDeviceManager * adm = getDeviceManagerProvider ? getDeviceManagerProvider() : nullptr;
+    if (adm != nullptr) {
+        const ScopedLock deviceLock (adm->getAudioCallbackLock());
+        if (auto * dev = adm->getCurrentAudioDevice()) {
+            header << newLine
+                   << "     device=" << dev->getName()
+                   << " type=" << dev->getTypeName()
+                   << " samplerate=" << (int) dev->getCurrentSampleRate()
+                   << " buffersize=" << dev->getCurrentBufferSizeSamples()
+                   << " xruns=" << adm->getXRunCount();
+        }
+    }
+    header << newLine
+           << "     default_jitter_buffer_ms=" << (int) (mBufferTime.get() * 1000.0f);
+    mDiagFileLogger->logMessage(header);
+}
+
+void SonobusAudioProcessor::closeDiagFileLogger()
+{
+    const ScopedLock sl (mDiagFileLock);
+
+    if (!mDiagFileLogger) return;
+
+    mDiagFileLogger->logMessage("==== SESSION END " +
+                                Time::getCurrentTime().formatted("%Y-%m-%d %H:%M:%S") +
+                                " lines_written=" + String(mDiagFileLinesWritten));
+    mDiagFileLogger = nullptr;
+}
+
+// One extra destination for the NETDIAG/NETDIAG-DROP lines. Prepends a
+// per-line timestamp (FileLogger does not timestamp individual lines) and
+// no-ops when closed, in plugin mode, or after a previous failure. Never
+// called from the audio thread.
+void SonobusAudioProcessor::writeDiagToFile(const String & diagline)
+{
+    const ScopedLock sl (mDiagFileLock);
+
+    if (!mDiagFileLogger || mDiagFileFailed) return;
+
+    const String stamped = "[" + Time::getCurrentTime().formatted("%H:%M:%S") +
+                           String::formatted(".%03d] ", Time::getCurrentTime().getMilliseconds()) +
+                           diagline;
+
+    mDiagFileLogger->logMessage(stamped);
+    ++mDiagFileLinesWritten;
 }
 
 

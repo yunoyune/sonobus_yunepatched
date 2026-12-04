@@ -931,6 +931,23 @@ private:
     void logDeviceXrunAttribution();
     void resetDropAttributionStats();
 
+    // NETDIAG file logging (standalone only): when the Log Network Diagnostics
+    // toggle turns on, open %APPDATA%\SonoBus\Logs\sonobus_diag_YYYYMMDD.log,
+    // write a session header, and mirror every NETDIAG/NETDIAG-DROP line into
+    // it until the toggle turns off (session footer). All file IO happens on
+    // the message/Event threads at the 3 existing log output sites, never in
+    // processBlock.
+    void openDiagFileLogger();          // message thread (toggle-on / restore)
+    void closeDiagFileLogger();         // message thread (toggle-off)
+    void writeDiagToFile(const String & diagline);  // message/Event threads
+    void cleanupOldDiagFiles();         // message thread, called at open
+
+    std::unique_ptr<FileLogger> mDiagFileLogger;
+    CriticalSection mDiagFileLock;      // guards open/close/write (toggle-off on
+                                        // the message thread can race EventThread writes)
+    int mDiagFileLinesWritten = 0;
+    bool mDiagFileFailed = false;       // sticky: stop retrying after a failure until re-toggle
+
     void updateSafetyMuting(RemotePeer * peer);
 
     void setupSourceFormat(RemotePeer * peer, aoo::isource * source, bool latencymode=false);
