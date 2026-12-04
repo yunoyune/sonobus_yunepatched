@@ -1308,6 +1308,13 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 #if !(JUCE_IOS || JUCE_ANDROID)
         processor.startAooServer();
 #endif
+        // let the processor poll the device xrun count for drop attribution;
+        // forwarding lambda so late assignment of getAudioDeviceManager (done
+        // by SonoStandaloneFilterWindow after this constructor) is picked up
+        processor.getDeviceManagerProvider = [this]() -> AudioDeviceManager* {
+            return getAudioDeviceManager ? getAudioDeviceManager() : nullptr;
+        };
+
         setResizable(true, false);
 
 
@@ -1385,6 +1392,10 @@ SonobusAudioProcessorEditor::SonobusAudioProcessorEditor (SonobusAudioProcessor&
 
 SonobusAudioProcessorEditor::~SonobusAudioProcessorEditor()
 {
+    // clear the device-manager provider before we're destroyed so the
+    // processor's drop-attribution timer can't call into a dangling lambda
+    processor.getDeviceManagerProvider = nullptr;
+
     if (menuBarModel) {
         menuBarModel->setApplicationCommandManagerToWatch(nullptr);
 #if JUCE_MAC
