@@ -3603,6 +3603,7 @@ void SonobusAudioProcessor::logNetworkDiagnosticsIfDue(RemotePeer * peer, double
     fprintf(stderr, "%s\n", diag.toRawUTF8());
     fflush(stderr);
     Logger::outputDebugString(diag);
+    writeDiagToFile(diag);   // standalone: mirror into the session log file (EventThread)
 }
 
 // ---------------------------------------------------------------------------
@@ -3686,6 +3687,7 @@ void SonobusAudioProcessor::logDeviceXrunAttribution()
     fprintf(stderr, "%s\n", diag.toRawUTF8());
     fflush(stderr);
     Logger::outputDebugString(diag);
+    writeDiagToFile(diag);   // standalone: mirror into the session log file (message thread)
 }
 
 // Classify a drop at the moment the AOO block-lost event arrives (EventThread,
@@ -3782,6 +3784,7 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
     fprintf(stderr, "%s\n", diag.toRawUTF8());
     fflush(stderr);
     Logger::outputDebugString(diag);
+    writeDiagToFile(diag);   // standalone: mirror into the session log file (EventThread)
 }
 
 // Reset per-peer drop attribution accumulators when the Log Network
@@ -7127,6 +7130,13 @@ void SonobusAudioProcessor::parameterChanged (const String &parameterID, float n
             // reset drop-attribution accumulators so NETDIAG summary deltas
             // and drop counting start fresh from this toggle-on
             resetDropAttributionStats();
+            // start a file logging session (standalone only; also covers the
+            // persisted-ON case, since the standalone wrapper's state restore
+            // fires parameterChanged on the message thread at startup)
+            openDiagFileLogger();
+        }
+        else {
+            closeDiagFileLogger();
         }
     }
     else if (parameterID == paramSendChannels) {
