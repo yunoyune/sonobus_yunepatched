@@ -12,6 +12,8 @@
 
 #include <map>
 #include <string>
+#include <atomic>
+#include <functional>
 
 #include "MVerb.h"
 
@@ -855,6 +857,12 @@ public:
     void setUseUniversalFont(bool flag) { mUseUniversalFont = flag; }
     bool getUseUniversalFont() const { return mUseUniversalFont; }
 
+    // Injected by the editor in standalone mode so the processor can poll
+    // AudioDeviceManager::getXRunCount() on the message thread (drop
+    // attribution, DEVICE-XRUN class). Null in plugin mode -> device-xrun
+    // detection disabled. Must only be set/called on the message thread.
+    std::function<AudioDeviceManager*()> getDeviceManagerProvider;
+
 private:
     //==============================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SonobusAudioProcessor)
@@ -908,6 +916,20 @@ private:
     // Called from handlePingEvent()/handleSourceEvents() ping handling;
     // throttled to at most one line per peer every NETDIAG_INTERVAL_MS.
     void logNetworkDiagnosticsIfDue(RemotePeer * peer, double rtt);
+
+    // Drop attribution (NETDIAG-DROP): automatically classify drops/crackles at
+    // the moment they happen into CONSUMER-UNDERRUN / NETWORK-BURST / DEVICE-XRUN /
+    // OTHER. Gated behind the same Log Network Diagnostics toggle as NETDIAG
+    // (default off, no new UI).
+    // - Audio thread (processBlock) only publishes a lock-free fill-ratio snapshot
+    //   (per-peer atomics) while the toggle is on; it never allocates, locks, or logs.
+    // - EventThread classifies each AOO block-lost event and emits the throttled
+    //   NETDIAG-DROP line with the existing string-concatenation output pattern.
+    // - Message-thread Timer polls the device xrun count (standalone only; requires
+    //   getDeviceManagerProvider to be injected) and emits global DEVICE-XRUN lines.
+    void logDropAttributionForPeer(RemotePeer * peer, int32_t droppedCount);
+    void logDeviceXrunAttribution();
+    void resetDropAttributionStats();
 
     void updateSafetyMuting(RemotePeer * peer);
 
@@ -1180,7 +1202,40 @@ private:
     };
 
     ServerReconnectTimer mReconnectTimer;
-    
+
+    // Message-thread timer polling the device xrun count (standalone only) for
+    // drop attribution; no-op unless the Log Network Diagnostics toggle is on.
+    class DropAttributionTimer : public Timer
+    {
+    public:
+        DropAttributionTimer(SonobusAudioProcessor & proc) : processor(proc) {
+            startTimer(250);
+        }
+
+        void timerCallback() override;
+
+        SonobusAudioProcessor & processor;
+    };
+
+    DropAttributionTimer mDropAttributionTimer;
+
+    // ---- drop attribution shared state (all atomics, no locks) ----
+    // message thread -> audio thread gate; audio thread reads this once per
+    // processBlock and only publishes snapshots while it is true
+    // device xrun polling (message thread only; standalone)
+    int mLastDeviceXrunCount = -1;          // last raw getXRunCount() reading (-1 unknown)
+    double mDeviceXrunLastTimeMs = 0.0;     // time of the most recent new xrun
+    std::atomic<int>  mDeviceXrunDeltaPending { 0 };   // new xruns not yet consumed by a log line
+    std::atomic<double> mDeviceXrunLastDetectMs { 0.0 }; // when the most recent new xrun was detected
+    std::atomic<bool> mDeviceXrunSeen { false };        // any new xrun observed since toggle-on/baseline
+    // NETDIAG-DROP throttling (per peer, updated on EventThread)
+    static constexpr double NETDIAG_DROP_INTERVAL_MS = 1000.0;   // max one drop line per peer per second
+    static constexpr double NETDIAG_XRUN_CORRELATION_MS = 250.0; // xrun must be this fresh to attribute
+    static constexpr double NETDIAG_PING_SD_BURST_MS = 3.0;      // ping stddev above this = network burst
+    static constexpr float  NETDIAG_FILL_COLLAPSE_RATIO = 0.5f;  // fill below this fraction of slow avg = collapsed
+    static constexpr float  NETDIAG_FILL_NEAR_EMPTY = 0.05f;     // fill below this = near empty
+    static constexpr double NETDIAG_FILL_MAX_AGE_MS = 200.0;     // fill snapshot older than this = stale
+
     CriticalSection  mRemotesLock;
 
     std::map<String,AooPublicGroupInfo> mPublicGroupInfos;
