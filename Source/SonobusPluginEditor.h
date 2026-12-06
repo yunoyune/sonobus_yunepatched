@@ -172,6 +172,8 @@ public:
     std::function<void(bool)> setAutostartAtLogin;
     std::function<String()> getStartupPresetName;
     std::function<void(const String &)> setStartupPresetName;
+    std::function<bool()> getSingleInstanceOnly;
+    std::function<void(bool)> setSingleInstanceOnly;
 
     void handleURL(const String & urlstr);
     

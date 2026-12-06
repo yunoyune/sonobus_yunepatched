@@ -203,6 +203,14 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
     }
 #endif
 
+#if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+    if (JUCEApplicationBase::isStandaloneApp()) {
+        mOptionsSingleInstanceButton = std::make_unique<ToggleButton>(TRANS("Allow only one instance"));
+        mOptionsSingleInstanceButton->setTooltip(TRANS("When enabled, launching SonoBus again won't open a new window; the existing window is brought to the foreground instead."));
+        mOptionsSingleInstanceButton->addListener(this);
+    }
+#endif
+
     if (JUCEApplicationBase::isStandaloneApp()) {
         mOptionsStartupPresetChoice = std::make_unique<SonoChoiceButton>();
         mOptionsStartupPresetChoice->setTitle(TRANS("Startup Preset"));
@@ -427,6 +435,9 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
         }
         if (mOptionsAutostartButton) {
             mOptionsComponent->addAndMakeVisible(mOptionsAutostartButton.get());
+        }
+        if (mOptionsSingleInstanceButton) {
+            mOptionsComponent->addAndMakeVisible(mOptionsSingleInstanceButton.get());
         }
         if (mOptionsStartupPresetChoice) {
             mOptionsComponent->addAndMakeVisible(mOptionsStartupPresetChoice.get());
@@ -683,6 +694,9 @@ void OptionsView::updateState(bool ignorecheck)
     if (mOptionsAutostartButton && getAutostartAtLogin) {
         mOptionsAutostartButton->setToggleState(getAutostartAtLogin(), dontSendNotification);
     }
+    if (mOptionsSingleInstanceButton && getSingleInstanceOnly) {
+        mOptionsSingleInstanceButton->setToggleState(getSingleInstanceOnly(), dontSendNotification);
+    }
     if (mOptionsStartupPresetChoice) {
         // refresh the preset list each time state updates, same data source
         // as the editor Presets menu
@@ -883,6 +897,13 @@ void OptionsView::updateLayout()
         optionsAutostartBox.items.add(FlexItem(180, minpassheight, *mOptionsAutostartButton).withMargin(0).withFlex(1));
     }
 
+    optionsSingleInstanceBox.items.clear();
+    optionsSingleInstanceBox.flexDirection = FlexBox::Direction::row;
+    if (mOptionsSingleInstanceButton) {
+        optionsSingleInstanceBox.items.add(FlexItem(10, 12).withFlex(0));
+        optionsSingleInstanceBox.items.add(FlexItem(180, minpassheight, *mOptionsSingleInstanceButton).withMargin(0).withFlex(1));
+    }
+
     optionsStartupPresetBox.items.clear();
     optionsStartupPresetBox.flexDirection = FlexBox::Direction::row;
     if (mOptionsStartupPresetChoice) {
@@ -930,6 +951,9 @@ void OptionsView::updateLayout()
         }
         if (mOptionsAutostartButton) {
             optionsBox.items.add(FlexItem(100, minpassheight, optionsAutostartBox).withMargin(2).withFlex(0));
+        }
+        if (mOptionsSingleInstanceButton) {
+            optionsBox.items.add(FlexItem(100, minpassheight, optionsSingleInstanceBox).withMargin(2).withFlex(0));
         }
         if (mOptionsStartupPresetChoice) {
             optionsBox.items.add(FlexItem(100, minitemheight, optionsStartupPresetBox).withMargin(2).withFlex(0));
@@ -1282,6 +1306,14 @@ void OptionsView::buttonClicked (Button* buttonThatWasClicked)
     else if (buttonThatWasClicked == mOptionsAutostartButton.get()) {
         if (setAutostartAtLogin) {
             setAutostartAtLogin(mOptionsAutostartButton->getToggleState());
+        }
+        if (saveSettingsIfNeeded) {
+            saveSettingsIfNeeded();
+        }
+    }
+    else if (buttonThatWasClicked == mOptionsSingleInstanceButton.get()) {
+        if (setSingleInstanceOnly) {
+            setSingleInstanceOnly(mOptionsSingleInstanceButton->getToggleState());
         }
         if (saveSettingsIfNeeded) {
             saveSettingsIfNeeded();

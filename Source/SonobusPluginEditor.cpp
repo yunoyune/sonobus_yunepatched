@@ -3673,6 +3673,8 @@ void SonobusAudioProcessorEditor::showSettings(bool flag)
             mOptionsView->setAutostartAtLogin = setAutostartAtLogin;
             mOptionsView->getStartupPresetName = getStartupPresetName;
             mOptionsView->setStartupPresetName = setStartupPresetName;
+            mOptionsView->getSingleInstanceOnly = getSingleInstanceOnly;
+            mOptionsView->setSingleInstanceOnly = setSingleInstanceOnly;
 
             mOptionsView->addComponentListener(this);
             firsttime = true;

@@ -87,6 +87,8 @@ public:
     std::function<void(bool)> setAutostartAtLogin; // = [](bool) {};
     std::function<String()> getStartupPresetName; // = []() { return String(); };
     std::function<void(const String &)> setStartupPresetName; // = [](const String &) {};
+    std::function<bool()> getSingleInstanceOnly; // = []() { return false; };
+    std::function<void(bool)> setSingleInstanceOnly; // = [](bool) {};
 
 
 protected:
@@ -163,6 +165,7 @@ protected:
     // standalone-only app settings
     std::unique_ptr<ToggleButton> mOptionsCloseToTrayButton;
     std::unique_ptr<ToggleButton> mOptionsAutostartButton;
+    std::unique_ptr<ToggleButton> mOptionsSingleInstanceButton;
     std::unique_ptr<SonoChoiceButton> mOptionsStartupPresetChoice;
     std::unique_ptr<Label> mOptionsStartupPresetLabel;
 
@@ -201,6 +204,7 @@ protected:
     FlexBox optionsLanguageBox;
     FlexBox optionsCloseToTrayBox;
     FlexBox optionsAutostartBox;
+    FlexBox optionsSingleInstanceBox;
     FlexBox optionsStartupPresetBox;
     FlexBox optionsAllowBluetoothBox;
     FlexBox optionsAutoDropThreshBox;

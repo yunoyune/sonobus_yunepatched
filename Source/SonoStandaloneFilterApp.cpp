@@ -103,6 +103,12 @@ public:
             }
         }
 #endif
+
+        // read after the settings location migration above; any failure
+        // (missing/corrupt file) leaves the default: multiple instances allowed
+        if (auto * props = appProperties.getUserSettings()) {
+            mSingleInstanceOnly = props->getBoolValue(singleInstanceOnlyKey, false);
+        }
     }
 
     ~SonobusStandaloneFilterApp()
@@ -114,7 +120,14 @@ public:
 
     const String getApplicationName() override              { return JucePlugin_Name; }
     const String getApplicationVersion() override           { return JucePlugin_VersionString; }
-    bool moreThanOneInstanceAllowed() override              { return true; }
+    bool moreThanOneInstanceAllowed() override
+    {
+        // headless runs (-q/--headless) are a separate kind of launch: they
+        // never create a window, so a GUI second instance being refused must
+        // not swallow them. The CLI hasn't been parsed yet at this point, so
+        // check the raw arguments here.
+        return !mSingleInstanceOnly || isHeadlessCommandLine();
+    }
 
     SonoLookAndFeel  sonoLNF;
 
@@ -124,6 +137,7 @@ public:
     bool doInitialConnect = false;
     bool doImmediateQuit = false;
     bool doHeadless = false;
+    bool mSingleInstanceOnly = false;
     String loadSetupFilename;
     String cmdlineArgUrl;
 
@@ -436,6 +450,7 @@ public:
     static constexpr const char * closeToTrayKey = "closeToTray";
     static constexpr const char * autostartAtLoginKey = "autostartAtLogin";
     static constexpr const char * autostartPresetNameKey = "autostartPresetName";
+    static constexpr const char * singleInstanceOnlyKey = "singleInstanceOnly";
 #if JUCE_WINDOWS
     static constexpr const char * autostartRegValueName = "SonoBus";
     static constexpr const char * autostartRegKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -447,6 +462,22 @@ public:
             return props->getBoolValue(closeToTrayKey, false);
         }
         return false;
+    }
+
+    bool getSingleInstanceOnlySetting()
+    {
+        if (auto * props = appProperties.getUserSettings()) {
+            return props->getBoolValue(singleInstanceOnlyKey, false);
+        }
+        return false;
+    }
+
+    // Same option spelling as the registered -q|--headless command. Used
+    // before handleCommandLine() has run, so it parses the raw arguments.
+    static bool isHeadlessCommandLine()
+    {
+        ArgumentList arglist ("", getCommandLineParameterArray());
+        return arglist.containsOption("-q|--headless");
     }
 
     String getStartupPresetNameSetting()
@@ -560,6 +591,15 @@ public:
                             if (auto * props = appProperties.getUserSettings()) {
                                 props->setValue(autostartPresetNameKey, name);
                             }
+                        };
+                        // takes effect on the next launch: JUCE only takes the
+                        // single-instance lock while starting up
+                        sonoeditor->getSingleInstanceOnly = [this]() { return getSingleInstanceOnlySetting(); };
+                        sonoeditor->setSingleInstanceOnly = [this](bool flag) {
+                            if (auto * props = appProperties.getUserSettings()) {
+                                props->setValue(singleInstanceOnlyKey, flag);
+                            }
+                            mSingleInstanceOnly = flag;
                         };
 
                         // apply command line stuff: an explicit --load-setup
