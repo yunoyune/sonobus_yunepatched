@@ -122,11 +122,11 @@ public:
     const String getApplicationVersion() override           { return JucePlugin_VersionString; }
     bool moreThanOneInstanceAllowed() override
     {
-        // headless runs (-q/--headless) are a separate kind of launch: they
+        // headless runs and print-and-exit invocations (--help / --version)
         // never create a window, so a GUI second instance being refused must
         // not swallow them. The CLI hasn't been parsed yet at this point, so
         // check the raw arguments here.
-        return !mSingleInstanceOnly || isHeadlessCommandLine();
+        return !mSingleInstanceOnly || isHeadlessCommandLine() || isHelpOrVersionCommandLine();
     }
 
     SonoLookAndFeel  sonoLNF;
@@ -472,12 +472,18 @@ public:
         return false;
     }
 
-    // Same option spelling as the registered -q|--headless command. Used
-    // before handleCommandLine() has run, so it parses the raw arguments.
+    // Same option spellings as the registered -q|--headless command. Used
+    // before handleCommandLine() has run, so they parse the raw arguments.
     static bool isHeadlessCommandLine()
     {
         ArgumentList arglist ("", getCommandLineParameterArray());
         return arglist.containsOption("-q|--headless");
+    }
+
+    static bool isHelpOrVersionCommandLine()
+    {
+        ArgumentList arglist ("", getCommandLineParameterArray());
+        return arglist.containsOption("-h|--help") || arglist.containsOption("-v|--version");
     }
 
     String getStartupPresetNameSetting()

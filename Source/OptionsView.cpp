@@ -206,7 +206,7 @@ OptionsView::OptionsView(SonobusAudioProcessor& proc, std::function<AudioDeviceM
 #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
     if (JUCEApplicationBase::isStandaloneApp()) {
         mOptionsSingleInstanceButton = std::make_unique<ToggleButton>(TRANS("Allow only one instance"));
-        mOptionsSingleInstanceButton->setTooltip(TRANS("When enabled, launching SonoBus again won't open a new window; the existing window is brought to the foreground instead."));
+        mOptionsSingleInstanceButton->setTooltip(TRANS("When enabled, launching SonoBus again won't open a new window; the existing window is brought to the foreground instead. This setting takes effect after restarting SonoBus."));
         mOptionsSingleInstanceButton->addListener(this);
     }
 #endif
