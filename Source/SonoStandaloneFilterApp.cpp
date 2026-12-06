@@ -103,6 +103,12 @@ public:
             }
         }
 #endif
+
+        // read after the settings location migration above; any failure
+        // (missing/corrupt file) leaves the default: multiple instances allowed
+        if (auto * props = appProperties.getUserSettings()) {
+            mSingleInstanceOnly = props->getBoolValue(singleInstanceOnlyKey, false);
+        }
     }
 
     ~SonobusStandaloneFilterApp()
@@ -114,7 +120,14 @@ public:
 
     const String getApplicationName() override              { return JucePlugin_Name; }
     const String getApplicationVersion() override           { return JucePlugin_VersionString; }
-    bool moreThanOneInstanceAllowed() override              { return true; }
+    bool moreThanOneInstanceAllowed() override
+    {
+        // headless runs and print-and-exit invocations (--help / --version)
+        // never create a window, so a GUI second instance being refused must
+        // not swallow them. The CLI hasn't been parsed yet at this point, so
+        // check the raw arguments here.
+        return !mSingleInstanceOnly || isHeadlessCommandLine() || isHelpOrVersionCommandLine();
+    }
 
     SonoLookAndFeel  sonoLNF;
 
@@ -124,6 +137,7 @@ public:
     bool doInitialConnect = false;
     bool doImmediateQuit = false;
     bool doHeadless = false;
+    bool mSingleInstanceOnly = false;
     String loadSetupFilename;
     String cmdlineArgUrl;
 
@@ -436,6 +450,7 @@ public:
     static constexpr const char * closeToTrayKey = "closeToTray";
     static constexpr const char * autostartAtLoginKey = "autostartAtLogin";
     static constexpr const char * autostartPresetNameKey = "autostartPresetName";
+    static constexpr const char * singleInstanceOnlyKey = "singleInstanceOnly";
 #if JUCE_WINDOWS
     static constexpr const char * autostartRegValueName = "SonoBus";
     static constexpr const char * autostartRegKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -447,6 +462,28 @@ public:
             return props->getBoolValue(closeToTrayKey, false);
         }
         return false;
+    }
+
+    bool getSingleInstanceOnlySetting()
+    {
+        if (auto * props = appProperties.getUserSettings()) {
+            return props->getBoolValue(singleInstanceOnlyKey, false);
+        }
+        return false;
+    }
+
+    // Same option spellings as the registered -q|--headless command. Used
+    // before handleCommandLine() has run, so they parse the raw arguments.
+    static bool isHeadlessCommandLine()
+    {
+        ArgumentList arglist ("", getCommandLineParameterArray());
+        return arglist.containsOption("-q|--headless");
+    }
+
+    static bool isHelpOrVersionCommandLine()
+    {
+        ArgumentList arglist ("", getCommandLineParameterArray());
+        return arglist.containsOption("-h|--help") || arglist.containsOption("-v|--version");
     }
 
     String getStartupPresetNameSetting()
@@ -560,6 +597,15 @@ public:
                             if (auto * props = appProperties.getUserSettings()) {
                                 props->setValue(autostartPresetNameKey, name);
                             }
+                        };
+                        // takes effect on the next launch: JUCE only takes the
+                        // single-instance lock while starting up
+                        sonoeditor->getSingleInstanceOnly = [this]() { return getSingleInstanceOnlySetting(); };
+                        sonoeditor->setSingleInstanceOnly = [this](bool flag) {
+                            if (auto * props = appProperties.getUserSettings()) {
+                                props->setValue(singleInstanceOnlyKey, flag);
+                            }
+                            mSingleInstanceOnly = flag;
                         };
 
                         // apply command line stuff: an explicit --load-setup
@@ -838,7 +884,12 @@ public:
         DBG("Url handled from another instance: " << url);
         
         if (mainWindow.get() != nullptr) {
-            
+
+            // the window may be hidden to the tray (close-to-tray); toFront()
+            // alone doesn't re-show a hidden component, so reuse the tray's
+            // restore path first
+            mainWindow->showMainWindowFromTray();
+
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
                 if (sonoproc->hasEditor()) {
                     if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(sonoproc->createEditorIfNeeded())) {
