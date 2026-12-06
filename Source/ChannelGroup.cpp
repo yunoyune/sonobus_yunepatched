@@ -64,7 +64,7 @@ void ChannelGroup::copyParametersFrom(const ChannelGroup& other)
 
 }
 
-void ChannelGroupParams::setToDefaults(bool isplugin)
+void ChannelGroupParams::setToDefaults()
 {
     // default expander params
     expanderParams.thresholdDb = -60.0f;
