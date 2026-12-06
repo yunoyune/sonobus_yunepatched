@@ -77,7 +77,7 @@ void ChannelGroupParams::setToDefaults(bool isplugin)
         compressorParams.makeupGainDb = (-compressorParams.thresholdDb - abs(compressorParams.thresholdDb/compressorParams.ratio)) * 0.5f;
     }
 
-    limiterParams.enabled = !isplugin; // input limiter disabled by default in plugin
+    limiterParams.enabled = false; // input limiter off by default; user can enable it
     limiterParams.thresholdDb = -1.0f;
     limiterParams.ratio = 4.0f;
     limiterParams.attackMs = 0.01;
