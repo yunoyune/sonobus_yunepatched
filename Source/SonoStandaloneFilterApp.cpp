@@ -884,7 +884,12 @@ public:
         DBG("Url handled from another instance: " << url);
         
         if (mainWindow.get() != nullptr) {
-            
+
+            // the window may be hidden to the tray (close-to-tray); toFront()
+            // alone doesn't re-show a hidden component, so reuse the tray's
+            // restore path first
+            mainWindow->showMainWindowFromTray();
+
             if (auto * sonoproc = dynamic_cast<SonobusAudioProcessor*>(mainWindow->pluginHolder->processor.get())) {
                 if (sonoproc->hasEditor()) {
                     if (auto * sonoeditor = dynamic_cast<SonobusAudioProcessorEditor*>(sonoproc->createEditorIfNeeded())) {
