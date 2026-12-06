@@ -835,7 +835,7 @@ mState (*this, &mUndoManager, "SonoBusAoO",
         mInputChannelGroups[i].params.chanStartIndex = i;
         mInputChannelGroups[i].params.numChannels = 1;
 
-        mInputChannelGroups[i].params.setToDefaults(isplugin);
+        mInputChannelGroups[i].params.setToDefaults();
     }
 
     mMetChannelGroup.params.name = TRANS("Metronome");

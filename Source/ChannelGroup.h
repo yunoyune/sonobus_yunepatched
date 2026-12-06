@@ -24,7 +24,7 @@ namespace SonoAudio {
 struct ChannelGroupParams
 {
 
-    void setToDefaults(bool isplugin);
+    void setToDefaults();
 
     ValueTree getValueTree() const;
     void setFromValueTree(const ValueTree & item);
