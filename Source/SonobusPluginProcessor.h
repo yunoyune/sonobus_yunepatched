@@ -936,6 +936,11 @@ private:
     // unsupported driver is never silently rendered as "0".
     void logDeviceXrunSourceLine();
     void resetDropAttributionStats();
+    // Message thread: zero the per-peer counters that are only advanced while the
+    // toggle is on (lastLostBlocks / dropAttribLostSincePing), so that a
+    // toggle-off does not leave a stale "lost blocks" figure behind. Called once
+    // on the on -> off transition only, never per ping.
+    void clearDropAttributionStaleCounters();
 
     // NETDIAG file logging (standalone only): when the Log Network Diagnostics
     // toggle turns on, open %APPDATA%\SonoBus\Logs\sonobus_diag_YYYYMMDD.log,
