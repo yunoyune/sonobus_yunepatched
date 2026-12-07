@@ -3920,7 +3920,7 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
     // from "the network delivered a burst the buffer could not absorb"; a
     // retransmit burst or ping jitter is the causal event, the full buffer is
     // its symptom. Because that masks the LOCAL-FULL alternative, every emitted
-    // line carries the full input set (evidence=, fill, fill_age, fill_full,
+    // line carries the full input set (net_evidence=, fill, fill_age, fill_full,
     // fill_empty, fill_below_avg, net_clean, xrun_fresh) so a reader can see
     // which conditions also held and judge the attribution themselves.
     DropAttribType type;
@@ -3946,8 +3946,17 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
 
     // Which signal justified NETWORK-BURST. "none" means this was not a network
     // class at all. Computed here, inside the diagnostics gate only.
-    const char * evidence = pingSdHigh ? (resentHigh ? "both" : "ping_sd")
-                                       : (resentHigh ? "resent" : "none");
+    const char * netEvidenceStr = pingSdHigh ? (resentHigh ? "both" : "ping_sd")
+                                             : (resentHigh ? "resent" : "none");
+
+    // Presentation only: without a fresh fill snapshot the raw predicates below
+    // are computed from a defaulted fillSnap (0), so fill_empty would read 1 and
+    // contradict the fill=-1% "no data" convention. Print -1 (unknown) in that
+    // case. The classifier bools themselves are NOT touched: fillNearEmpty /
+    // fillBelowAvg / fillCollapsed / fillFull keep the exact expressions used
+    // for the classification above, so the drop attribution is unchanged.
+    const int fillEmptyOut    = fillFresh ? (int) fillNearEmpty : -1;
+    const int fillBelowAvgOut = fillFresh ? (int) fillBelowAvg  : -1;
 
     String diag;
     diag << "NETDIAG-DROP"
@@ -3955,7 +3964,7 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
          << " type=" << kDropAttribTypeNames[type];
     // full input set, so the reader can see which other conditions also held
     // (e.g. fill_full=1 behind a NETWORK-BURST line = deliberate masking)
-    diag << " evidence=" << evidence
+    diag << " net_evidence=" << netEvidenceStr
          << String::formatted(" ping_sd=%.2fms", pingSd)
          << " ping_sd_high=" << (int) pingSdHigh
          << " resent_delta=" << String((int64) resentDelta)
@@ -3971,8 +3980,8 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
          << String::formatted(" fill_age=%.0fms", fillAgeMs)
          << " fill_fresh=" << (int) fillFresh
          << " fill_full=" << (int) fillFull
-         << " fill_empty=" << (int) fillNearEmpty
-         << " fill_below_avg=" << (int) fillBelowAvg
+         << " fill_empty=" << fillEmptyOut
+         << " fill_below_avg=" << fillBelowAvgOut
          << " fill_collapsed=" << (int) fillCollapsed
          << " lost_blocks=" << String(lostBlocks)
          << " dropped_delta=" << String((int64) droppedCount);
