@@ -918,9 +918,10 @@ private:
     void logNetworkDiagnosticsIfDue(RemotePeer * peer, double rtt);
 
     // Drop attribution (NETDIAG-DROP): automatically classify drops/crackles at
-    // the moment they happen into CONSUMER-UNDERRUN / NETWORK-BURST / DEVICE-XRUN /
-    // OTHER. Gated behind the same Log Network Diagnostics toggle as NETDIAG
-    // (default off, no new UI).
+    // the moment they happen into DEVICE-XRUN / NETWORK-BURST / LOCAL-FULL /
+    // LOCAL-CONSUMER / OTHER (see the DropAttribType enum in the .cpp for the
+    // priority order). Gated behind the same Log Network Diagnostics toggle as
+    // NETDIAG (default off, no new UI).
     // - Audio thread (processBlock) only publishes a lock-free fill-ratio snapshot
     //   (per-peer atomics) while the toggle is on; it never allocates, locks, or logs.
     // - EventThread classifies each AOO block-lost event and emits the throttled
@@ -929,6 +930,11 @@ private:
     //   getDeviceManagerProvider to be injected) and emits global DEVICE-XRUN lines.
     void logDropAttributionForPeer(RemotePeer * peer, int32_t droppedCount);
     void logDeviceXrunAttribution();
+    // Message thread: one NETDIAG-XRUN line stating where the xrun figure comes
+    // from (native counter, or JUCE's callback-overrun estimate, or why it is
+    // unavailable). Emitted on toggle-on and whenever the source changes, so an
+    // unsupported driver is never silently rendered as "0".
+    void logDeviceXrunSourceLine();
     void resetDropAttributionStats();
 
     // NETDIAG file logging (standalone only): when the Log Network Diagnostics
@@ -1221,12 +1227,14 @@ private:
     ServerReconnectTimer mReconnectTimer;
 
     // Message-thread timer polling the device xrun count (standalone only) for
-    // drop attribution; no-op unless the Log Network Diagnostics toggle is on.
+    // drop attribution. NOT started in the constructor: it is started by
+    // parameterChanged(paramLogNetworkDiagnostics) when the toggle turns on and
+    // stopped when it turns off, so with the toggle off there is no timer wakeup
+    // (and no wakeup overhead) at all.
     class DropAttributionTimer : public Timer
     {
     public:
         DropAttributionTimer(SonobusAudioProcessor & proc) : processor(proc) {
-            startTimer(250);
         }
 
         void timerCallback() override;
@@ -1235,6 +1243,34 @@ private:
     };
 
     DropAttributionTimer mDropAttributionTimer;
+
+    // Toggle-scoped start/stop of mDropAttributionTimer (message thread). Both
+    // are idempotent: repeated toggle-on does not restart the countdown and
+    // repeated toggle-off is a no-op, so no duplicate timers can leak.
+    void startDropAttributionTimer();
+    void stopDropAttributionTimer();
+
+    // How the device xrun counter is sourced. getXRunCount() never returns a
+    // negative number: JUCE clamps a device's -1 ("driver has no native xrun
+    // counter") to 0 and adds its own callback-overrun estimate, which silently
+    // looked like "0 xruns" in the old logs. We keep the distinction explicitly
+    // instead of collapsing it into a number.
+    enum DeviceXrunStatus {
+        DeviceXrunStatusUnknown = 0,        // not polled yet
+        DeviceXrunStatusNoDeviceManager,    // plugin mode / provider not injected
+        DeviceXrunStatusNoDevice,           // device manager has no open device
+        DeviceXrunStatusUnavailable,        // driver reports no native xrun count
+        DeviceXrunStatusAvailable           // driver reports a native xrun count
+    };
+
+    // Message thread: read the device manager, update the atomics below, emit a
+    // NETDIAG-XRUN status line when the source changes (or when forceEmit), and
+    // run the new-xrun delta detection that feeds DEVICE-XRUN attribution.
+    void pollDeviceXrunStatus(bool forceEmit);
+    // Any thread: the current source as a token ("available" / "unavailable" /
+    // "no-device-manager" / "no-device" / "unknown") for the NETDIAG lines.
+    // Reads atomics only.
+    String describeDeviceXrunStatus() const;
 
     // ---- drop attribution shared state (all atomics, no locks) ----
     // message thread -> audio thread gate; audio thread reads this once per
@@ -1245,12 +1281,19 @@ private:
     std::atomic<int>  mDeviceXrunDeltaPending { 0 };   // new xruns not yet consumed by a log line
     std::atomic<double> mDeviceXrunLastDetectMs { 0.0 }; // when the most recent new xrun was detected
     std::atomic<bool> mDeviceXrunSeen { false };        // any new xrun observed since toggle-on/baseline
+    // where the xrun figure comes from (written on the timer/message thread,
+    // read by the NETDIAG lines on the EventThread)
+    std::atomic<int>  mDeviceXrunStatus { DeviceXrunStatusUnknown };
+    std::atomic<int>  mDeviceXrunNativeCount { -1 };   // driver-native count, -1 = not reported
+    std::atomic<int>  mDeviceXrunCpuEstimate { 0 };    // JUCE callback-overrun estimate
+    int mLastReportedXrunStatus = DeviceXrunStatusUnknown; // message thread only: dedupe status lines
     // NETDIAG-DROP throttling (per peer, updated on EventThread)
     static constexpr double NETDIAG_DROP_INTERVAL_MS = 1000.0;   // max one drop line per peer per second
     static constexpr double NETDIAG_XRUN_CORRELATION_MS = 250.0; // xrun must be this fresh to attribute
     static constexpr double NETDIAG_PING_SD_BURST_MS = 3.0;      // ping stddev above this = network burst
     static constexpr float  NETDIAG_FILL_COLLAPSE_RATIO = 0.5f;  // fill below this fraction of slow avg = collapsed
     static constexpr float  NETDIAG_FILL_NEAR_EMPTY = 0.05f;     // fill below this = near empty
+    static constexpr float  NETDIAG_FILL_FULL_MIN = 0.95f;       // fill at/above this = jitter buffer has no headroom
     static constexpr double NETDIAG_FILL_MAX_AGE_MS = 200.0;     // fill snapshot older than this = stale
 
     CriticalSection  mRemotesLock;
