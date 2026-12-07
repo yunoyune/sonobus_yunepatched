@@ -322,7 +322,13 @@ struct SonobusAudioProcessor::RemotePeer {
     double lastDroptime = 0;
     double resetDroptime = 0;
     int64_t lastDropCount = 0;
-    int32_t lastLostBlocks = 0; // blocks lost since last ping, reported by our sink (receive stream)
+    // blocks lost on our receive stream since the previous ping, counted locally.
+    // Atomic because it is written from two places that only hold *read* locks on
+    // mCoreLock (the AOO ping event handler and resetDropAttributionStats), and
+    // readers can run concurrently with either. Making it atomic is a two-line
+    // change and keeps the hot path lock-free; taking a write lock on mCoreLock
+    // here would serialise the event thread against every other read-lock user.
+    std::atomic<int32_t> lastLostBlocks { 0 };
     double lastNetBufDecrTime = 0;
     float netBufAutoBaseline = 0.0f;
     bool autoNetbufInitCompleted = false;
@@ -382,6 +388,12 @@ struct SonobusAudioProcessor::RemotePeer {
     std::atomic<float>  dropAttribFillRatio { -1.0f };  // latest fill ratio snapshot (-1 = none yet)
     std::atomic<double> dropAttribFillTimeMs { 0.0 };   // timestamp of that snapshot
     std::atomic<int64_t> dropAttribSummaryDrops { 0 };  // blocks lost since the toggle went on
+    // blocks lost on this receive stream since the last sink ping event. Counted
+    // locally from AOO_BLOCK_LOST_EVENT because aoo's sink-side ping event
+    // (source_desc::handle_ping) never initialises aoo_ping_event::lost_blocks,
+    // so reading e->lost_blocks yields uninitialised memory (the -918558696 seen
+    // in the logs). Swapped into lastLostBlocks at each AOO_PING_EVENT.
+    std::atomic<int64_t> dropAttribLostSincePing { 0 };
     std::atomic<int64_t> dropAttribLastResentTotal { 0 }; // resent baseline for delta computation
     std::atomic<double> dropAttribLastLineTimeMs { 0.0 }; // NETDIAG-DROP throttle (per peer)
     std::atomic<int>    dropAttribLastType { -1 };        // last emitted attribution type enum
@@ -872,7 +884,10 @@ mState (*this, &mUndoManager, "SonoBusAoO",
     // logging session right away (standalone only; the state restore also
     // fires parameterChanged, but that may run before the device manager
     // provider is injected - a later toggle re-opens cleanly either way).
+    // The xrun poller is started in both cases: startDropAttributionTimer() is
+    // idempotent, so an earlier parameterChanged start is not duplicated.
     if (mLogNetworkDiagnostics.get()) {
+        startDropAttributionTimer();
         openDiagFileLogger();
     }
 
@@ -883,6 +898,10 @@ mState (*this, &mUndoManager, "SonoBusAoO",
 
 SonobusAudioProcessor::~SonobusAudioProcessor()
 {
+    // stop the xrun poller first: it is the only diagnostic work that runs
+    // outside an audio/event callback and must not fire mid-teardown
+    stopDropAttributionTimer();
+
     mTransportSource.setSource(nullptr);
     mTransportSource.removeChangeListener(this);
 
@@ -3486,17 +3505,40 @@ void SonobusAudioProcessor::sendPingEvent(RemotePeer * peer)
 }
 
 
-// drop attribution type indices (keep in sync with kDropAttribTypeNames)
+// Drop attribution types, declared in classification PRIORITY order (first
+// match wins in logDropAttributionForPeer) and kept in sync with
+// kDropAttribTypeNames below.
+//
+//  1 DEVICE-XRUN   - our audio device reported a new xrun inside the
+//                    correlation window. Most specific local cause.
+//  2 NETWORK-BURST - positive network evidence only: ping stddev above
+//                    NETDIAG_PING_SD_BURST_MS, or the peer resent packets.
+//                    Fill level is deliberately NOT evidence here: a full or
+//                    collapsed jitter buffer says nothing about the network
+//                    (the old code treated "buffer full" as network evidence,
+//                    which mislabelled essentially every drop as NETWORK-BURST
+//                    even with flat ping and zero resends).
+//  3 LOCAL-FULL    - jitter buffer has no headroom (fill >= FILL_FULL_MIN) yet
+//                    blocks were dropped, with clean network evidence: our
+//                    receive/playback side is not draining the buffer.
+//  4 LOCAL-CONSUMER- jitter buffer collapsed toward empty (or well below its
+//                    slow average) with clean network evidence: the consumer
+//                    starved (device callback / downstream pulling too slowly).
+//  5 OTHER         - inconclusive; raw values are logged for post-mortem.
+//
+// LOCAL-FULL and LOCAL-CONSUMER are mutually exclusive by construction
+// (>= 0.95 vs < 0.05 / < 0.5 * slow average), the order is only for clarity.
 enum DropAttribType {
-    DropAttribConsumerUnderrun = 0,
+    DropAttribDeviceXrun = 0,
     DropAttribNetworkBurst,
-    DropAttribDeviceXrun,
+    DropAttribLocalFull,
+    DropAttribLocalConsumer,
     DropAttribOther,
     DropAttribTypeCount
 };
 
 static const char * kDropAttribTypeNames[DropAttribTypeCount] = {
-    "CONSUMER-UNDERRUN", "NETWORK-BURST", "DEVICE-XRUN", "OTHER"
+    "DEVICE-XRUN", "NETWORK-BURST", "LOCAL-FULL", "LOCAL-CONSUMER", "OTHER"
 };
 
 
@@ -3554,7 +3596,7 @@ void SonobusAudioProcessor::logNetworkDiagnosticsIfDue(RemotePeer * peer, double
     // --- loss ---
     int64_t dropped = peer->dataPacketsDropped;
     int64_t resent = peer->dataPacketsResent;
-    int32_t lostBlocks = peer->lastLostBlocks;
+    int32_t lostBlocks = peer->lastLostBlocks.load(std::memory_order_relaxed);
 
     String peerName = peer->userName.isNotEmpty() ? peer->userName : peer->endpoint->ipaddr;
 
@@ -3593,6 +3635,12 @@ void SonobusAudioProcessor::logNetworkDiagnosticsIfDue(RemotePeer * peer, double
         diag << " drops=" << String((int64) summaryDrops)
              << "(last: " << (lastType >= 0 && lastType < DropAttribTypeCount ? kDropAttribTypeNames[lastType] : "-") << ")";
     }
+
+    // device xrun source (atomically published by the message-thread timer, so
+    // "unavailable" is visible here too instead of a silent 0)
+    diag << " device_xrun=" << describeDeviceXrunStatus()
+         << String::formatted(" device_xrun_native=%d", mDeviceXrunNativeCount.load(std::memory_order_relaxed))
+         << String::formatted(" device_xrun_cpu_est=%d", mDeviceXrunCpuEstimate.load(std::memory_order_relaxed));
     if (!hasRemoteInfo) {
         diag << " remote_info=unknown(legacy-peer)";
     }
@@ -3611,44 +3659,105 @@ void SonobusAudioProcessor::logNetworkDiagnosticsIfDue(RemotePeer * peer, double
 // ---------------------------------------------------------------------------
 
 // Message-thread timer: poll device xrun count (standalone only) and emit a
-// globally-throttled DEVICE-XRUN line when new xruns appear. Returns
-// immediately when the Log Network Diagnostics toggle is off.
+// globally-throttled DEVICE-XRUN line when new xruns appear.
+// The timer itself is only running while the Log Network Diagnostics toggle is
+// on (startDropAttributionTimer/stopDropAttributionTimer), so with the toggle
+// off this callback never executes. The toggle check below is a cheap guard for
+// the in-flight tick that may fire just after the toggle goes off.
 void SonobusAudioProcessor::DropAttributionTimer::timerCallback()
 {
     if (!processor.mLogNetworkDiagnostics.get()) return;
 
-    AudioDeviceManager * adm = processor.getDeviceManagerProvider ? processor.getDeviceManagerProvider() : nullptr;
-    if (!adm) return; // plugin mode (or standalone without injection): no xrun source
+    processor.pollDeviceXrunStatus(false);
+}
 
-    const int xruns = adm->getXRunCount();
-    if (xruns < 0) return; // device doesn't report xruns
+// Start/stop are called from parameterChanged(paramLogNetworkDiagnostics).
+// Both are idempotent: startTimer on an already-running Timer only restarts the
+// countdown (a Timer object never has more than one registration), so repeated
+// toggle-on cannot create duplicate or leaked timers.
+void SonobusAudioProcessor::startDropAttributionTimer()
+{
+    if (!mDropAttributionTimer.isTimerRunning())
+        mDropAttributionTimer.startTimer(250);
+}
 
-    if (processor.mLastDeviceXrunCount < 0) {
+void SonobusAudioProcessor::stopDropAttributionTimer()
+{
+    mDropAttributionTimer.stopTimer();
+}
+
+// Message thread only (device manager access). Updates the xrun source atomics,
+// emits a NETDIAG-XRUN line when the source changes, and keeps the new-xrun
+// detection used by the DEVICE-XRUN attribution.
+void SonobusAudioProcessor::pollDeviceXrunStatus(bool forceEmit)
+{
+    AudioDeviceManager * adm = getDeviceManagerProvider ? getDeviceManagerProvider() : nullptr;
+
+    int status = DeviceXrunStatusUnknown;
+    int nativeCount = -1;
+    int cpuEstimate = 0;
+    int total = -1;
+
+    if (adm == nullptr) {
+        // plugin mode, or standalone before the editor injected the provider
+        status = DeviceXrunStatusNoDeviceManager;
+    }
+    else {
+        AudioIODevice * device = adm->getCurrentAudioDevice();
+        if (device == nullptr) {
+            status = DeviceXrunStatusNoDevice;
+        }
+        else {
+            nativeCount = device->getXRunCount();
+            // AudioDeviceManager::getXRunCount() never goes negative: it clamps
+            // the device's -1 ("no native counter", e.g. WASAPI without an input
+            // device) to 0 and adds its own callback-overrun estimate. Split the
+            // two apart so "driver does not report" stays visible instead of
+            // looking like a silent 0.
+            total = adm->getXRunCount();
+            cpuEstimate = jmax(0, total - jmax(0, nativeCount));
+            status = nativeCount < 0 ? DeviceXrunStatusUnavailable : DeviceXrunStatusAvailable;
+        }
+    }
+
+    mDeviceXrunStatus.store(status, std::memory_order_relaxed);
+    mDeviceXrunNativeCount.store(nativeCount, std::memory_order_relaxed);
+    mDeviceXrunCpuEstimate.store(cpuEstimate, std::memory_order_relaxed);
+
+    if (forceEmit || status != mLastReportedXrunStatus) {
+        mLastReportedXrunStatus = status;
+        logDeviceXrunSourceLine();
+    }
+
+    // no counter at all (no device manager / no open device): nothing to track
+    if (total < 0) return;
+
+    if (mLastDeviceXrunCount < 0) {
         // first reading after toggle-on/reset: establish baseline
-        processor.mLastDeviceXrunCount = xruns;
+        mLastDeviceXrunCount = total;
         return;
     }
 
-    if (xruns > processor.mLastDeviceXrunCount) {
-        const int delta = xruns - processor.mLastDeviceXrunCount;
-        processor.mLastDeviceXrunCount = xruns;
-        processor.mDeviceXrunDeltaPending += delta;
-        processor.mDeviceXrunLastTimeMs = Time::getMillisecondCounterHiRes();
-        processor.mDeviceXrunLastDetectMs.store(processor.mDeviceXrunLastTimeMs, std::memory_order_release);
-        processor.mDeviceXrunSeen.store(true, std::memory_order_release);
+    if (total > mLastDeviceXrunCount) {
+        const int delta = total - mLastDeviceXrunCount;
+        mLastDeviceXrunCount = total;
+        mDeviceXrunDeltaPending += delta;
+        mDeviceXrunLastTimeMs = Time::getMillisecondCounterHiRes();
+        mDeviceXrunLastDetectMs.store(mDeviceXrunLastTimeMs, std::memory_order_release);
+        mDeviceXrunSeen.store(true, std::memory_order_release);
 
-        processor.logDeviceXrunAttribution();
+        logDeviceXrunAttribution();
     }
-    else if (xruns < processor.mLastDeviceXrunCount) {
+    else if (total < mLastDeviceXrunCount) {
         // device changed or counter reset: re-baseline
-        processor.mLastDeviceXrunCount = xruns;
+        mLastDeviceXrunCount = total;
     }
-    else if (processor.mDeviceXrunSeen.load(std::memory_order_acquire)) {
+    else if (mDeviceXrunSeen.load(std::memory_order_acquire)) {
         // clear the pending xrun delta once the drop-attribution correlation
         // window has passed, so stale deltas don't attach to later events
         const double nowtime = Time::getMillisecondCounterHiRes();
-        if ((nowtime - processor.mDeviceXrunLastTimeMs) > processor.NETDIAG_XRUN_CORRELATION_MS) {
-            processor.mDeviceXrunDeltaPending.store(0, std::memory_order_relaxed);
+        if ((nowtime - mDeviceXrunLastTimeMs) > NETDIAG_XRUN_CORRELATION_MS) {
+            mDeviceXrunDeltaPending.store(0, std::memory_order_relaxed);
         }
     }
 }
@@ -3679,7 +3788,10 @@ void SonobusAudioProcessor::logDeviceXrunAttribution()
          << " lost_blocks=-1"
          << " resent_delta=0"
          << " dropped_delta=0"
+         << " device_xrun=" << describeDeviceXrunStatus()
          << String::formatted(" device_xrun_delta=%d", xrunDelta)
+         << String::formatted(" device_xrun_native=%d", mDeviceXrunNativeCount.load(std::memory_order_relaxed))
+         << String::formatted(" device_xrun_cpu_est=%d", mDeviceXrunCpuEstimate.load(std::memory_order_relaxed))
          << String::formatted(" bufms=-1");
     // one device-xrun line per second
 
@@ -3688,6 +3800,65 @@ void SonobusAudioProcessor::logDeviceXrunAttribution()
     fflush(stderr);
     Logger::outputDebugString(diag);
     writeDiagToFile(diag);   // standalone: mirror into the session log file (message thread)
+}
+
+// "available" / "unavailable" / "no-device-manager" / "no-device" / "unknown".
+// Any thread: atomics only. A driver that reports no native xrun counter is
+// always spelled out as "unavailable" instead of being flattened into 0.
+String SonobusAudioProcessor::describeDeviceXrunStatus() const
+{
+    switch (mDeviceXrunStatus.load(std::memory_order_relaxed)) {
+        case DeviceXrunStatusAvailable:         return "available";
+        case DeviceXrunStatusUnavailable:       return "unavailable";
+        case DeviceXrunStatusNoDeviceManager:   return "no-device-manager";
+        case DeviceXrunStatusNoDevice:          return "no-device";
+        default:                                return "unknown";
+    }
+}
+
+// One NETDIAG-XRUN line describing where the xrun figure comes from. Emitted
+// from the message thread when the toggle turns on and whenever the source
+// changes, so the log always states plainly whether the running device reports
+// native xruns or whether the number is JUCE's callback-overrun estimate.
+void SonobusAudioProcessor::logDeviceXrunSourceLine()
+{
+    if (!mLogNetworkDiagnostics.get()) return;
+
+    const String status = describeDeviceXrunStatus();
+    const int nativeCount = mDeviceXrunNativeCount.load(std::memory_order_relaxed);
+    const int cpuEstimate = mDeviceXrunCpuEstimate.load(std::memory_order_relaxed);
+
+    String diag;
+    diag << "NETDIAG-XRUN"
+         << " device_xrun=" << status
+         << String::formatted(" device_xrun_native=%d", nativeCount)
+         << String::formatted(" device_xrun_cpu_est=%d", cpuEstimate)
+         << " xrun_source=";
+    if (status == "available") {
+        diag << (cpuEstimate > 0 ? "native+juce-estimate" : "native");
+    }
+    else if (status == "unavailable") {
+        diag << "juce-callback-estimate-only";
+    }
+    else {
+        diag << "none";
+    }
+
+    // device identity helps explain why a driver has no native counter
+    AudioDeviceManager * adm = getDeviceManagerProvider ? getDeviceManagerProvider() : nullptr;
+    if (adm != nullptr) {
+        AudioDeviceManager::AudioDeviceSetup setup;
+        adm->getAudioDeviceSetup(setup);   // lock-free copy; see openDiagFileLogger
+        diag << " device=" << (adm->getCurrentAudioDevice() ? adm->getCurrentAudioDevice()->getName() : String("-"))
+             << String::formatted(" samplerate=%d", (int) setup.sampleRate)
+             << String::formatted(" buffersize=%d", setup.bufferSize);
+    }
+
+    DBG(diag);
+    fprintf(stderr, "%s\n", diag.toRawUTF8());
+    fflush(stderr);
+    Logger::outputDebugString(diag);
+    writeDiagToFile(diag);
 }
 
 // Classify a drop at the moment the AOO block-lost event arrives (EventThread,
@@ -3720,21 +3891,38 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
 
     const float fillAvg = peer->fillRatioSlow.xbar;   // slow mean fill (0..1)
     const float pingSd = peer->smoothPingTime.s2xx;   // ms
-    const int32_t lostBlocks = peer->lastLostBlocks;  // lost blocks in current ping interval
+    const int32_t lostBlocks = peer->lastLostBlocks.load(std::memory_order_relaxed);  // lost blocks in current ping interval
     const float bufMs = peer->buffertimeMs;
 
-    // --- classification (priority = declaration order; documented in progress file) ---
+    // --- classification (priority = declaration order of DropAttribType) ---
     // 1. DEVICE-XRUN: a new device xrun was detected within the correlation window
     const bool xrunFresh = mDeviceXrunSeen.load(std::memory_order_acquire) &&
         (nowtime - mDeviceXrunLastDetectMs.load(std::memory_order_acquire)) <= NETDIAG_XRUN_CORRELATION_MS;
-    // 2. NETWORK-BURST: positive network evidence
-    const bool netEvidence = (pingSd > NETDIAG_PING_SD_BURST_MS) || (resentDelta > 0) ||
-        (fillFresh && fillAvg > 0.05f && fillSnap >= NETDIAG_FILL_NEAR_EMPTY && fillSnap >= fillAvg * NETDIAG_FILL_COLLAPSE_RATIO);
-    // 3. CONSUMER-UNDERRUN: fill collapsed with clean network evidence
-    const bool fillCollapsed = fillFresh &&
-        (fillSnap < NETDIAG_FILL_NEAR_EMPTY || (fillAvg > 0.05f && fillSnap < fillAvg * NETDIAG_FILL_COLLAPSE_RATIO));
-    const bool netClean = (pingSd <= NETDIAG_PING_SD_BURST_MS) && (resentDelta <= 0);
+    // 2. NETWORK-BURST: positive network evidence ONLY. A full or collapsing
+    //    jitter buffer is a local receive/playback signal and is excluded on
+    //    purpose (it was the old false-positive source). The two sub-signals
+    //    are kept separate so the emitted line can show which one fired.
+    const bool pingSdHigh = pingSd > NETDIAG_PING_SD_BURST_MS;
+    const bool resentHigh = resentDelta > 0;
+    const bool netEvidence = pingSdHigh || resentHigh;
+    // 3. LOCAL-FULL: buffer has no headroom but blocks were still dropped
+    const bool fillFull = fillFresh && fillSnap >= NETDIAG_FILL_FULL_MIN;
+    // 4. LOCAL-CONSUMER: buffer collapsed toward empty (consumer starved)
+    const bool fillNearEmpty = fillSnap < NETDIAG_FILL_NEAR_EMPTY;
+    const bool fillBelowAvg = fillAvg > 0.05f && fillSnap < fillAvg * NETDIAG_FILL_COLLAPSE_RATIO;
+    const bool fillCollapsed = fillFresh && (fillNearEmpty || fillBelowAvg);
 
+    // PRIORITY ORDER: DEVICE-XRUN > NETWORK-BURST > LOCAL-FULL >
+    // LOCAL-CONSUMER > OTHER.
+    // DELIBERATE CHOICE: when the jitter buffer is full AND network evidence is
+    // present, the drop is classified NETWORK-BURST, not LOCAL-FULL. Rationale:
+    // the fill ratio at drop time cannot tell "our consumer is too slow" apart
+    // from "the network delivered a burst the buffer could not absorb"; a
+    // retransmit burst or ping jitter is the causal event, the full buffer is
+    // its symptom. Because that masks the LOCAL-FULL alternative, every emitted
+    // line carries the full input set (evidence=, fill, fill_age, fill_full,
+    // fill_empty, fill_below_avg, net_clean, xrun_fresh) so a reader can see
+    // which conditions also held and judge the attribution themselves.
     DropAttribType type;
     if (xrunFresh) {
         type = DropAttribDeviceXrun;
@@ -3742,8 +3930,11 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
     else if (netEvidence) {
         type = DropAttribNetworkBurst;
     }
-    else if (fillCollapsed && netClean) {
-        type = DropAttribConsumerUnderrun;
+    else if (fillFull) {
+        type = DropAttribLocalFull;
+    }
+    else if (fillCollapsed) {
+        type = DropAttribLocalConsumer;
     }
     else {
         type = DropAttribOther;
@@ -3753,19 +3944,37 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
 
     String peerName = peer->userName.isNotEmpty() ? peer->userName : peer->endpoint->ipaddr;
 
+    // Which signal justified NETWORK-BURST. "none" means this was not a network
+    // class at all. Computed here, inside the diagnostics gate only.
+    const char * evidence = pingSdHigh ? (resentHigh ? "both" : "ping_sd")
+                                       : (resentHigh ? "resent" : "none");
+
     String diag;
     diag << "NETDIAG-DROP"
          << " peer=" << peerName
          << " type=" << kDropAttribTypeNames[type];
+    // full input set, so the reader can see which other conditions also held
+    // (e.g. fill_full=1 behind a NETWORK-BURST line = deliberate masking)
+    diag << " evidence=" << evidence
+         << String::formatted(" ping_sd=%.2fms", pingSd)
+         << " ping_sd_high=" << (int) pingSdHigh
+         << " resent_delta=" << String((int64) resentDelta)
+         << " resent_high=" << (int) resentHigh
+         << " net_clean=" << (int) (!netEvidence)
+         << " xrun_fresh=" << (int) xrunFresh;
     if (fillFresh) {
         diag << String::formatted(" fill=%.0f%%", fillSnap * 100.0f);
     } else {
         diag << String::formatted(" fill=-1%%");
     }
     diag << String::formatted(" fill_avg=%.0f%%", fillAvg * 100.0f)
-         << String::formatted(" ping_sd=%.2fms", pingSd)
+         << String::formatted(" fill_age=%.0fms", fillAgeMs)
+         << " fill_fresh=" << (int) fillFresh
+         << " fill_full=" << (int) fillFull
+         << " fill_empty=" << (int) fillNearEmpty
+         << " fill_below_avg=" << (int) fillBelowAvg
+         << " fill_collapsed=" << (int) fillCollapsed
          << " lost_blocks=" << String(lostBlocks)
-         << " resent_delta=" << String((int64) resentDelta)
          << " dropped_delta=" << String((int64) droppedCount);
     if (xrunFresh) {
         diag << String::formatted(" device_xrun_delta=%d", mDeviceXrunDeltaPending.load(std::memory_order_relaxed));
@@ -3774,9 +3983,8 @@ void SonobusAudioProcessor::logDropAttributionForPeer(RemotePeer * peer, int32_t
     }
     diag << String::formatted(" bufms=%.1f", bufMs);
     if (type == DropAttribOther) {
-        // raw values for inconclusive cases
-        diag << String::formatted(" fill_age=%.0fms", fillAgeMs)
-             << String::formatted(" resent_total=%lld", (long long) resentTotal)
+        // running totals for inconclusive cases
+        diag << String::formatted(" resent_total=%lld", (long long) resentTotal)
              << String::formatted(" dropped_total=%lld", (long long) peer->dataPacketsDropped);
     }
 
@@ -3798,6 +4006,8 @@ void SonobusAudioProcessor::resetDropAttributionStats()
         peer->dropAttribLastResentTotal.store(peer->dataPacketsResent, std::memory_order_relaxed);
         peer->dropAttribLastLineTimeMs.store(0.0, std::memory_order_relaxed);
         peer->dropAttribLastType.store(-1, std::memory_order_relaxed);
+        peer->dropAttribLostSincePing.store(0, std::memory_order_relaxed);
+        peer->lastLostBlocks.store(0, std::memory_order_relaxed);
     }
 
     mDeviceXrunDeltaPending.store(0, std::memory_order_relaxed);
@@ -3805,6 +4015,31 @@ void SonobusAudioProcessor::resetDropAttributionStats()
     mDeviceXrunLastDetectMs.store(0.0, std::memory_order_relaxed);
     mDeviceXrunSeen.store(false, std::memory_order_relaxed);
     mLastDeviceXrunCount = -1; // re-baseline on the next timer poll
+
+    // xrun source state is re-read by the caller (pollDeviceXrunStatus); mark it
+    // unreported so the next poll always emits one NETDIAG-XRUN line
+    mDeviceXrunStatus.store(DeviceXrunStatusUnknown, std::memory_order_relaxed);
+    mDeviceXrunNativeCount.store(-1, std::memory_order_relaxed);
+    mDeviceXrunCpuEstimate.store(0, std::memory_order_relaxed);
+    mLastReportedXrunStatus = DeviceXrunStatusUnknown;
+}
+
+// Zero the counters that only advance while the toggle is on. Called once on the
+// on -> off transition (message thread; mCoreLock read lock held, same as
+// resetDropAttributionStats). Without this, a "toggle on, lose blocks, toggle
+// off" sequence would leave lastLostBlocks holding the pre-switch figure and the
+// next NETDIAG summary line would print stale loss.
+// The ping handler writes lastLostBlocks only under the toggle check, so at most
+// one ping that raced the flag read could write after this clear; that window is
+// a single ping interval and the next toggle-on resets the counters anyway.
+void SonobusAudioProcessor::clearDropAttributionStaleCounters()
+{
+    const ScopedReadLock sl (mCoreLock);
+
+    for (auto & peer : mRemotePeers) {
+        peer->lastLostBlocks.store(0, std::memory_order_relaxed);
+        peer->dropAttribLostSincePing.store(0, std::memory_order_relaxed);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3886,11 +4121,16 @@ void SonobusAudioProcessor::openDiagFileLogger()
         AudioDeviceManager::AudioDeviceSetup setup;
         adm->getAudioDeviceSetup(setup);
         if (setup.sampleRate > 0 || setup.bufferSize > 0) {
+            AudioIODevice * dev = adm->getCurrentAudioDevice();
+            // report the native counter verbatim: AudioDeviceManager::getXRunCount()
+            // silently turns "driver has no counter" (-1) into 0, which is exactly
+            // the misleading "0 xruns" this diagnostic is meant to avoid
+            const int nativeXruns = dev != nullptr ? dev->getXRunCount() : -1;
             header << newLine
-                   << "     device=" << (adm->getCurrentAudioDevice() ? adm->getCurrentAudioDevice()->getName() : String("-"))
+                   << "     device=" << (dev ? dev->getName() : String("-"))
                    << " samplerate=" << (int) setup.sampleRate
                    << " buffersize=" << setup.bufferSize
-                   << " xruns=" << adm->getXRunCount();
+                   << " xruns=" << (nativeXruns < 0 ? String("unavailable") : String(nativeXruns));
         }
     }
     header << newLine
@@ -4413,9 +4653,16 @@ int32_t SonobusAudioProcessor::handleSinkEvents(const aoo_event ** events, int32
                 peer->dataPacketsDropped += e->count;
 
                 // drop attribution: count it for the NETDIAG summary, then
-                // classify + emit (throttled) while the toggle is on
-                peer->dropAttribSummaryDrops += e->count;
-                logDropAttributionForPeer(peer, e->count);
+                // classify + emit (throttled) while the toggle is on. Gated so
+                // that a disabled toggle adds no diagnostic bookkeeping at all.
+                if (mLogNetworkDiagnostics.get()) {
+                    peer->dropAttribSummaryDrops += e->count;
+                    // local counterpart of the sink's lost-since-ping count:
+                    // aoo never fills lost_blocks in the ping event we receive,
+                    // so this is the authoritative source for lastLostBlocks
+                    peer->dropAttribLostSincePing += e->count;
+                    logDropAttributionForPeer(peer, e->count);
+                }
 
                 if (peer->autosizeBufferMode != AutoNetBufferModeOff) {
                     // see if our drop rate exceeds threshold, and increase buffersize if so
@@ -4534,8 +4781,23 @@ int32_t SonobusAudioProcessor::handleSinkEvents(const aoo_event ** events, int32
             if (peer) {
                 const ScopedReadLock sl (mCoreLock);
 
-                // blocks lost on our receive stream since the last ping (reported by the remote source)
-                peer->lastLostBlocks = e->lost_blocks;
+                // Blocks lost on OUR receive stream since the previous ping.
+                // Do NOT read e->lost_blocks here: on the sink side this event is
+                // produced by aoo's source_desc::handle_ping
+                // (deps/aoo/lib/src/sink.cpp), which fills tt1/tt2/tt3 but never
+                // initialises aoo_ping_event::lost_blocks, so the field carries
+                // uninitialised memory (the -918558696 seen in the logs). Only the
+                // source side (source.cpp handle_ping) receives a filled value.
+                // We therefore count the sink's own AOO_BLOCK_LOST_EVENTs. The
+                // counter is advanced only while the diagnostics toggle is on, so
+                // the swap below is also gated: with the toggle off this ping
+                // handler does no diagnostics work at all and lastLostBlocks stays
+                // at whatever the toggle-off path wrote (0).
+                if (mLogNetworkDiagnostics.get()) {
+                    peer->lastLostBlocks.store((int32_t) jlimit<int64_t>(0, (int64_t) 0x7fffffff,
+                                             peer->dropAttribLostSincePing.exchange(0, std::memory_order_relaxed)),
+                                             std::memory_order_relaxed);
+                }
 
                 double nowtime = Time::getMillisecondCounterHiRes();
 
@@ -7139,10 +7401,24 @@ void SonobusAudioProcessor::parameterChanged (const String &parameterID, float n
             resetDropAttributionStats();
             // start a file logging session (standalone only; also covers the
             // persisted-ON case, since the standalone wrapper's state restore
-            // fires parameterChanged on the message thread at startup)
+            // fires parameterChanged on the message thread at startup).
+            // Opened before pollDeviceXrunStatus() so the NETDIAG-XRUN source
+            // line lands in the session file, not only on stderr.
             openDiagFileLogger();
+            // establish the device xrun source now (message thread) and emit one
+            // NETDIAG-XRUN line, so the log immediately says whether this device
+            // reports native xruns or only the JUCE callback-overrun estimate
+            pollDeviceXrunStatus(true);
+            // only now does the message-thread xrun poller run; with the toggle
+            // off it is stopped entirely (no 250ms wakeups)
+            startDropAttributionTimer();
         }
         else {
+            // stop polling and drop the per-peer state before closing the file
+            stopDropAttributionTimer();
+            // zero the toggle-gated loss counters once, so nothing stale survives
+            // into the next session's summary lines
+            clearDropAttributionStaleCounters();
             closeDiagFileLogger();
         }
     }
